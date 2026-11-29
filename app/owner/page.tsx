@@ -19,7 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *   read token = hex(HMAC-SHA256(secret, "cksync-mread-v1"))
  *   blob       = nonce(12) + AES-256-GCM(JSON) + tag(16), key = HMAC-SHA256(secret, "cksync-menc-v1")
  *   JSON       = {"v":1,"asof":"YYYYMMDDHHMMSS","wdate":"YYYYMMDD","days":{"YYYYMMDD":"H|..\nR|..|t|m|y\n.."},
- *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %|net tariff less discount\n.."}
+ *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %|net tariff less discount|arrival YYYYMMDDHHMM\n.."}
  *   The list shows the net tariff after the discount (the last field); a hotel computer that does not send
  *   that field yet shows the amount before the discount, with "less n% disc." beside it.
  *   "occ" is the Occupancy List (rooms occupied right now, as of "asof"); a hotel with an older CHECKIN.exe
@@ -33,7 +33,7 @@ const LS_DATA = "ckowner.data.v1.";
 
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
-type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean };
+type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string };
 type Occ = { rooms: OccRow[]; adults: number; children: number };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
@@ -88,6 +88,13 @@ function parseRows(text: string): Row[] {
   return rows;
 }
 
+/** "202611291128" -> "29/11/26 11:28" (as CHECKIN shows it); "" when the hotel computer did not send it. */
+function niceArr(s: string | undefined) {
+  if (!s || !/^\d{8}/.test(s)) return "";
+  const d = `${s.slice(6, 8)}/${s.slice(4, 6)}/${s.slice(2, 4)}`;
+  return /^\d{12}$/.test(s) ? `${d} ${s.slice(8, 10)}:${s.slice(10, 12)}` : d;
+}
+
 /** The Occupancy List lines; undefined when the hotel did not send the list at all. */
 function parseOcc(text: unknown): Occ | undefined {
   if (typeof text !== "string" || !text.startsWith("OS|")) return undefined;
@@ -95,7 +102,7 @@ function parseOcc(text: unknown): Occ | undefined {
   const rooms: OccRow[] = [];
   for (const line of text.split("\n")) {
     const p = line.split("|");
-    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10 });
+    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]) });
   }
   return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0) };
 }
@@ -560,6 +567,7 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
                     </span>
                     {r.disc > 0 && <span className="shrink-0">{r.less ? `after ${r.disc}% disc.` : `less ${r.disc}% disc.`}</span>}
                   </div>
+                  {r.arr && <div className="mt-0.5 truncate text-[12px] text-[#7a6f5c]">Arrival: {r.arr}</div>}
                   <div className={`mt-1 break-words text-[12.5px] leading-snug ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>Ref.: {r.ref}</div>
                 </div>
               </li>
