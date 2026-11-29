@@ -18,7 +18,10 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *   key text   = <hotel id, 8> + base32(secret, 20 bytes)      (shown in groups of 4)
  *   read token = hex(HMAC-SHA256(secret, "cksync-mread-v1"))
  *   blob       = nonce(12) + AES-256-GCM(JSON) + tag(16), key = HMAC-SHA256(secret, "cksync-menc-v1")
- *   JSON       = {"v":1,"asof":"YYYYMMDDHHMMSS","wdate":"YYYYMMDD","days":{"YYYYMMDD":"H|..\nR|..|t|m|y\n.."}}
+ *   JSON       = {"v":1,"asof":"YYYYMMDDHHMMSS","wdate":"YYYYMMDD","days":{"YYYYMMDD":"H|..\nR|..|t|m|y\n.."},
+ *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %\n.."}
+ *   "occ" is the Occupancy List (rooms occupied right now, as of "asof"); a hotel with an older CHECKIN.exe
+ *   does not send it and the button is then not shown.
  */
 
 const B32 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -28,7 +31,9 @@ const LS_DATA = "ckowner.data.v1.";
 
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
-type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]> };
+type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number };
+type Occ = { rooms: OccRow[]; adults: number; children: number };
+type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
 type LoadState = "idle" | "loading" | "empty" | "denied" | "offline";
@@ -81,6 +86,18 @@ function parseRows(text: string): Row[] {
   return rows;
 }
 
+/** The Occupancy List lines; undefined when the hotel did not send the list at all. */
+function parseOcc(text: unknown): Occ | undefined {
+  if (typeof text !== "string" || !text.startsWith("OS|")) return undefined;
+  const n = (s: string | undefined) => (s !== undefined && s !== "" && isFinite(Number(s)) ? Number(s) : 0);
+  const rooms: OccRow[] = [];
+  for (const line of text.split("\n")) {
+    const p = line.split("|");
+    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p[7]), disc: n(p[8]) });
+  }
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0) };
+}
+
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
   const secret = b32decode(h.key);
   const token = hex(await hmac(secret, "cksync-mread-v1"));
@@ -99,10 +116,10 @@ async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snaps
     const enc = await hmac(secret, "cksync-menc-v1");
     const k = await crypto.subtle.importKey("raw", enc as BufferSource, "AES-GCM", false, ["decrypt"]);
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) as BufferSource }, k, raw.slice(12) as BufferSource);
-    const d = JSON.parse(new TextDecoder().decode(plain)) as { asof: string; wdate: string; days: Record<string, string> };
+    const d = JSON.parse(new TextDecoder().decode(plain)) as { asof: string; wdate: string; days: Record<string, string>; occ?: string };
     const days: Record<string, Row[]> = {};
     for (const [date, text] of Object.entries(d.days ?? {})) if (/^\d{8}$/.test(date)) days[date] = parseRows(String(text));
-    return { state: "idle", snap: { name: String(j.name ?? ""), at: String(j.at ?? ""), asof: String(d.asof ?? ""), wdate: String(d.wdate ?? ""), days } };
+    return { state: "idle", snap: { name: String(j.name ?? ""), at: String(j.at ?? ""), asof: String(d.asof ?? ""), wdate: String(d.wdate ?? ""), days, occ: parseOcc(d.occ) } };
   } catch {
     // the blob did not open with this key
     return { state: "denied" };
@@ -117,6 +134,13 @@ const find = (rows: Row[] | undefined, label: string) => rows?.find((r) => !r.he
 const toDate = (d: string) => new Date(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8)));
 const niceDate = (d: string) => toDate(d).toLocaleDateString("en-IN", { weekday: "short", day: "numeric", month: "short", year: "numeric" });
 const shortDate = (d: string) => toDate(d).toLocaleDateString("en-IN", { day: "numeric", month: "short" });
+
+/** "20261129083500" (the hotel computer's own clock) -> "29 Nov, 8:35 am" */
+function niceAsOf(s: string) {
+  if (!/^\d{14}$/.test(s)) return "";
+  const t = new Date(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)), Number(s.slice(8, 10)), Number(s.slice(10, 12)));
+  return t.toLocaleString("en-IN", { day: "numeric", month: "short", hour: "numeric", minute: "2-digit" });
+}
 
 function niceStamp(iso: string) {
   const t = new Date(iso);
@@ -190,6 +214,7 @@ export default function OwnerPage() {
   const [period, setPeriod] = useState<Period>("t");
   const [metric, setMetric] = useState<Metric>("sale");
   const [sheet, setSheet] = useState(false);
+  const [occOpen, setOccOpen] = useState(false);
   const lastFetch = useRef(0);
 
   const hotel = hotels.find((h) => h.hid === active) ?? hotels[0];
@@ -388,6 +413,8 @@ export default function OwnerPage() {
 
         {!snap && state === "loading" && <p className="mt-10 text-center text-sm text-[#7a6f5c]">Getting the figures…</p>}
 
+        {snap?.occ && <OccButton occ={snap.occ} asof={snap.asof} onOpen={() => setOccOpen(true)} />}
+
         {snap && rows && (
           <>
             <Tiles rows={rows} period={period} />
@@ -409,6 +436,8 @@ export default function OwnerPage() {
 
         <InstallHint />
       </div>
+
+      {occOpen && snap?.occ && <OccSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setOccOpen(false)} />}
 
       {sheet && (
         <HotelSheet
@@ -436,6 +465,113 @@ function Notice({ tone, title, children }: { tone: "red" | "amber"; title: strin
     <div className={`mt-4 rounded-2xl border px-4 py-3 ${c}`}>
       <div className="text-sm font-semibold">{title}</div>
       <div className="mt-1 text-[13px] leading-snug opacity-90">{children}</div>
+    </div>
+  );
+}
+
+const paxText = (adults: number, children: number) => (children ? `${adults} + ${children} ch` : String(adults));
+
+/** Rooms occupied right now and the guests in them: opens the Occupancy List. */
+function OccButton({ occ, asof, onOpen }: { occ: Occ; asof: string; onOpen: () => void }) {
+  return (
+    <button onClick={onOpen} className="mt-4 flex w-full items-center gap-3 rounded-2xl bg-[#1c1710] px-4 py-3 text-left text-white shadow-sm active:opacity-90">
+      <div className="min-w-0 flex-1">
+        <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-[#efb04e]">Occupancy list</div>
+        <div className="mt-1.5 flex items-baseline gap-5">
+          <span className="tabular-nums">
+            <span className="text-[22px] font-semibold leading-none">{occ.rooms.length}</span>
+            <span className="ml-1.5 text-[12.5px] text-white/70">{occ.rooms.length === 1 ? "room occupied" : "rooms occupied"}</span>
+          </span>
+          <span className="tabular-nums">
+            <span className="text-[22px] font-semibold leading-none">{occ.adults + occ.children}</span>
+            <span className="ml-1.5 text-[12.5px] text-white/70">pax</span>
+          </span>
+        </div>
+        <div className="mt-1.5 text-[11px] text-white/50">In house now{niceAsOf(asof) ? ` · as of ${niceAsOf(asof)}` : ""}</div>
+      </div>
+      <svg width="18" height="18" viewBox="0 0 12 12" className="shrink-0 opacity-70" aria-hidden>
+        <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
+/** The Occupancy List: room, regd. no., guest, pax, reference (Direct or the company) and net tariff. */
+function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel: string; onClose: () => void }) {
+  const total = occ.rooms.reduce((a, r) => a + r.net, 0);
+  // the phone's own Back button closes the list instead of leaving the app
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    history.pushState({ occ: 1 }, "");
+    const onPop = () => close.current();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
+      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] font-semibold">Occupancy list</div>
+            <div className="truncate text-[11px] text-white/60">
+              {hotel ? `${hotel} · ` : ""}as of {niceAsOf(asof) || "the last sync"}
+            </div>
+          </div>
+        </div>
+        <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 gap-2 text-center">
+          <div className="rounded-xl bg-white/10 px-2 py-2">
+            <div className="text-[18px] font-semibold leading-none tabular-nums">{occ.rooms.length}</div>
+            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">Rooms</div>
+          </div>
+          <div className="rounded-xl bg-white/10 px-2 py-2">
+            <div className="text-[18px] font-semibold leading-none tabular-nums">{occ.adults + occ.children}</div>
+            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">{occ.children ? `Pax (${occ.children} ch)` : "Pax"}</div>
+          </div>
+          <div className="rounded-xl bg-white/10 px-2 py-2">
+            <div className="text-[18px] font-semibold leading-none tabular-nums">{money(total, 0)}</div>
+            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">Net tariff ₹</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+        <div className="mx-auto max-w-xl">
+          {!occ.rooms.length && <p className="mt-10 text-center text-sm text-[#7a6f5c]">No rooms occupied.</p>}
+          <ul className="mt-3 space-y-2">
+            {occ.rooms.map((r) => (
+              <li key={`${r.room}-${r.regd}`} className="flex gap-3 rounded-2xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-black/5">
+                <div className="grid h-11 w-12 shrink-0 place-items-center rounded-xl bg-[#fbf3e2] text-[15px] font-semibold tabular-nums text-[#7a5410]">{r.room.trim() || "—"}</div>
+                <div className="min-w-0 flex-1">
+                  <div className="flex items-baseline justify-between gap-3">
+                    <span className="min-w-0 break-words text-[14.5px] font-medium leading-snug">{r.name || "—"}</span>
+                    <span className="shrink-0 text-[14.5px] font-semibold tabular-nums">{money(r.net)}</span>
+                  </div>
+                  <div className="mt-0.5 flex items-baseline justify-between gap-3 text-[12px] text-[#7a6f5c]">
+                    <span className="truncate">
+                      Regd. {r.regd || "—"} · Pax {paxText(r.adults, r.children)}
+                    </span>
+                    {r.disc > 0 && <span className="shrink-0">less {r.disc}% disc.</span>}
+                  </div>
+                  <div className={`mt-1 break-words text-[12.5px] leading-snug ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>Ref.: {r.ref}</div>
+                </div>
+              </li>
+            ))}
+          </ul>
+          {occ.rooms.length > 0 && (
+            <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+              Net tariff = tariff + extra bed + plan charges, per night, before taxes.
+              <br />
+              Same rooms as the Occupancy List in CHECKIN, as of the time shown above.
+            </p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }
