@@ -19,7 +19,9 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *   read token = hex(HMAC-SHA256(secret, "cksync-mread-v1"))
  *   blob       = nonce(12) + AES-256-GCM(JSON) + tag(16), key = HMAC-SHA256(secret, "cksync-menc-v1")
  *   JSON       = {"v":1,"asof":"YYYYMMDDHHMMSS","wdate":"YYYYMMDD","days":{"YYYYMMDD":"H|..\nR|..|t|m|y\n.."},
- *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %\n.."}
+ *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %|net tariff less discount\n.."}
+ *   The list shows the net tariff after the discount (the last field); a hotel computer that does not send
+ *   that field yet shows the amount before the discount, with "less n% disc." beside it.
  *   "occ" is the Occupancy List (rooms occupied right now, as of "asof"); a hotel with an older CHECKIN.exe
  *   does not send it and the button is then not shown.
  */
@@ -31,7 +33,7 @@ const LS_DATA = "ckowner.data.v1.";
 
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
-type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number };
+type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean };
 type Occ = { rooms: OccRow[]; adults: number; children: number };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
@@ -93,7 +95,7 @@ function parseOcc(text: unknown): Occ | undefined {
   const rooms: OccRow[] = [];
   for (const line of text.split("\n")) {
     const p = line.split("|");
-    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p[7]), disc: n(p[8]) });
+    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10 });
   }
   return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0) };
 }
@@ -556,7 +558,7 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
                     <span className="truncate">
                       Regd. {r.regd || "—"} · Pax {paxText(r.adults, r.children)}
                     </span>
-                    {r.disc > 0 && <span className="shrink-0">less {r.disc}% disc.</span>}
+                    {r.disc > 0 && <span className="shrink-0">{r.less ? `after ${r.disc}% disc.` : `less ${r.disc}% disc.`}</span>}
                   </div>
                   <div className={`mt-1 break-words text-[12.5px] leading-snug ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>Ref.: {r.ref}</div>
                 </div>
@@ -565,7 +567,9 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
           </ul>
           {occ.rooms.length > 0 && (
             <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
-              Net tariff = tariff + extra bed + plan charges, per night, before taxes.
+              {occ.rooms.every((r) => r.less)
+                ? "Net tariff = tariff less discount + extra bed + plan charges, per night, before taxes."
+                : "Net tariff = tariff + extra bed + plan charges, per night, before taxes."}
               <br />
               Same rooms as the Occupancy List in CHECKIN, as of the time shown above.
             </p>
