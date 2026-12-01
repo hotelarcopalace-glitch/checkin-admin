@@ -20,7 +20,13 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *   blob       = nonce(12) + AES-256-GCM(JSON) + tag(16), key = HMAC-SHA256(secret, "cksync-menc-v1")
  *   JSON       = {"v":1,"asof":"YYYYMMDDHHMMSS","wdate":"YYYYMMDD","days":{"YYYYMMDD":"H|..\nR|..|t|m|y\n.."},
  *                 "occ":"OS|rooms|adults|children\nO|room|regd no|guest|adults|children|ref|net tariff|disc %|net tariff less discount|arrival YYYYMMDDHHMM
- *                        |meal plan|GST for one night|GST kind (P = posted last night, E = estimate, empty = none)|advance balance\n.."}
+ *                        |meal plan|GST for one night|GST kind (P = posted last night, E = estimate, empty = none)|advance balance
+ *                        |category|status O or D (leaving today)|departure YYYYMMDD|room|F&B|laundry|phone|misc|paid out|taxes|total
+ *                        |transfer|posted up to YYYYMMDD|nights posted|balance payable
+ *                        \nO|#C|category 1;category 2\nO|#|room|category|V or N or B\n.."}
+ *   Room status (the F2 screen of CHECKIN): the "O|#C|" line gives the categories in order and each "O|#|" line a room
+ *   that is not occupied (V vacant, N not ready, B blocked). The charges are what has been posted to the room so far
+ *   (up to the last night audit); balance payable = total + transfer - advance.
  *   The list shows the net tariff after the discount (the last field); a hotel computer that does not send
  *   that field yet shows the amount before the discount, with "less n% disc." beside it.
  *   Meal plan, GST and advance are the last four fields; a hotel computer that does not send them yet shows
@@ -36,8 +42,10 @@ const LS_DATA = "ckowner.data.v1.";
 
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
-type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string; plan: string; gst: number | null; gstEst: boolean; adv: number };
-type Occ = { rooms: OccRow[]; adults: number; children: number };
+type Charges = { room: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; total: number; transfer: number; upto: string; nights: number; balance: number };
+type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string; plan: string; gst: number | null; gstEst: boolean; adv: number; cat?: string; st?: "O" | "D"; dep?: string; sum?: Charges | null };
+type FreeRoom = { room: string; cat: string; st: "V" | "N" | "B" };
+type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[] };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
@@ -103,11 +111,18 @@ function parseOcc(text: unknown): Occ | undefined {
   if (typeof text !== "string" || !text.startsWith("OS|")) return undefined;
   const n = (s: string | undefined) => (s !== undefined && s !== "" && isFinite(Number(s)) ? Number(s) : 0);
   const rooms: OccRow[] = [];
+  let cats: string[] | undefined;
+  let free: FreeRoom[] | undefined;
   for (const line of text.split("\n")) {
     const p = line.split("|");
-    if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]) });
+    if (p[0] === "O" && p[1] === "#C") {
+      cats = (p[2] ?? "").split(";").map((c) => c.trim()).filter(Boolean);
+      free = free ?? [];
+    } else if (p[0] === "O" && p[1] === "#") {
+      if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
+    } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null });
   }
-  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0) };
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free };
 }
 
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
@@ -227,6 +242,7 @@ export default function OwnerPage() {
   const [metric, setMetric] = useState<Metric>("sale");
   const [sheet, setSheet] = useState(false);
   const [occOpen, setOccOpen] = useState(false);
+  const [rsOpen, setRsOpen] = useState(false);
   const lastFetch = useRef(0);
 
   const hotel = hotels.find((h) => h.hid === active) ?? hotels[0];
@@ -426,6 +442,7 @@ export default function OwnerPage() {
         {!snap && state === "loading" && <p className="mt-10 text-center text-sm text-[#7a6f5c]">Getting the figures…</p>}
 
         {snap?.occ && <OccButton occ={snap.occ} asof={snap.asof} onOpen={() => setOccOpen(true)} />}
+        {snap?.occ?.free && <RoomButton occ={snap.occ} onOpen={() => setRsOpen(true)} />}
 
         {snap && rows && (
           <>
@@ -450,6 +467,7 @@ export default function OwnerPage() {
       </div>
 
       {occOpen && snap?.occ && <OccSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setOccOpen(false)} />}
+      {rsOpen && snap?.occ?.free && <RoomSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setRsOpen(false)} />}
 
       {sheet && (
         <HotelSheet
@@ -505,6 +523,245 @@ function OccButton({ occ, asof, onOpen }: { occ: Occ; asof: string; onOpen: () =
         <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
       </svg>
     </button>
+  );
+}
+
+/* ---- Room status: the F2 screen of CHECKIN. Same five states and the same colours. ---- */
+
+type RoomSt = "O" | "D" | "V" | "N" | "B";
+const ST_NAME: Record<RoomSt, string> = { O: "Occupied", D: "Departure", V: "Vacant", N: "Not ready", B: "Blocked" };
+const ST_TILE: Record<RoomSt, string> = {
+  O: "bg-[#dfe6ff] text-[#1a37b0] ring-1 ring-[#1a37b0]/25",
+  D: "bg-[#12b3c4] text-white",
+  V: "bg-white text-[#178a36] ring-1 ring-black/10",
+  N: "bg-[#c1272d] text-white",
+  B: "bg-[#161616] text-white ring-1 ring-white/25",
+};
+type Tile = { room: string; cat: string; st: RoomSt; row?: OccRow };
+
+/** Every room of the hotel with its state, grouped by category in the order CHECKIN shows them. */
+function roomTiles(occ: Occ): { cats: { name: string; tiles: Tile[] }[]; count: Record<RoomSt, number> } {
+  const tiles: Tile[] = [
+    ...occ.rooms.map((r): Tile => ({ room: r.room.trim(), cat: r.cat || "", st: r.st === "D" ? "D" : "O", row: r })),
+    ...(occ.free ?? []).map((f): Tile => ({ room: f.room.trim(), cat: f.cat, st: f.st })),
+  ];
+  const count: Record<RoomSt, number> = { O: 0, D: 0, V: 0, N: 0, B: 0 };
+  for (const t of tiles) count[t.st]++;
+  const names = [...(occ.cats ?? [])];
+  for (const t of tiles) if (!names.includes(t.cat)) names.push(t.cat);
+  const cats = names
+    .map((name) => ({ name, tiles: tiles.filter((t) => t.cat === name).sort((a, b) => a.room.localeCompare(b.room, undefined, { numeric: true })) }))
+    .filter((c) => c.tiles.length > 0);
+  return { cats, count };
+}
+
+/** The five counts, coloured as in CHECKIN: opens Room status. */
+function RoomButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
+  const { count } = roomTiles(occ);
+  return (
+    <button onClick={onOpen} className="mt-3 flex w-full items-center gap-3 rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
+      <div className="min-w-0 flex-1">
+        <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Room status</div>
+        <div className="mt-2 flex flex-wrap gap-1.5">
+          {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
+            <span key={k} className={`rounded-md px-2 py-1 text-[11.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
+              {ST_NAME[k]} {count[k]}
+            </span>
+          ))}
+        </div>
+      </div>
+      <svg width="18" height="18" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
+        <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+      </svg>
+    </button>
+  );
+}
+
+/** One line of the room's bill summary; a zero amount is not shown unless `always` is set. */
+function ChargeLine({ label, amount, color, always, strong }: { label: string; amount: number; color: string; always?: boolean; strong?: boolean }) {
+  if (!always && Math.abs(amount) < 0.005) return null;
+  return (
+    <div className={`flex items-baseline justify-between gap-3 py-1 ${strong ? "text-[15px] font-semibold" : "text-[13.5px]"}`}>
+      <span className="flex items-center gap-2">
+        <span className="inline-block h-2.5 w-2.5 shrink-0 rounded-sm" style={{ background: color }} aria-hidden />
+        {label}
+      </span>
+      <span className="font-medium tabular-nums" style={{ color }}>
+        {money(amount)}
+      </span>
+    </div>
+  );
+}
+
+/** Guest, reference, plan, pax and the bill summary of one room; a short note for a room that is not occupied. */
+function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
+  const r = tile.row;
+  const c = r?.sum ?? null;
+  return (
+    <div className="fixed inset-x-0 bottom-0 z-30 max-h-[78vh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+18px)] pt-3 text-[#241d12] shadow-[0_-8px_30px_rgba(0,0,0,0.25)]">
+      <div className="mx-auto max-w-xl">
+        <div className="flex items-center gap-3">
+          <div className={`grid h-11 min-w-12 shrink-0 place-items-center rounded-xl px-2 text-[16px] font-semibold tabular-nums ${ST_TILE[tile.st]}`}>{tile.room || "—"}</div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[15.5px] font-semibold leading-snug">{r ? r.name || "—" : ST_NAME[tile.st]}</div>
+            <div className="truncate text-[12px] text-[#7a6f5c]">
+              {tile.cat ? `${tile.cat} · ` : ""}
+              {ST_NAME[tile.st]}
+            </div>
+          </div>
+          <button onClick={onClose} aria-label="Close" className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-black/5 active:bg-black/10">
+            <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden>
+              <path d="M2.5 2.5l7 7m0-7l-7 7" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" />
+            </svg>
+          </button>
+        </div>
+
+        {!r && (
+          <p className="mt-4 text-[13px] text-[#7a6f5c]">
+            {tile.st === "V" ? "This room is vacant and ready." : tile.st === "N" ? "This room is vacant but not ready yet (housekeeping)." : "This room is blocked."}
+          </p>
+        )}
+
+        {r && (
+          <>
+            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-2xl bg-[#f6f2ea] px-3.5 py-3 text-[12.5px]">
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Reference</div>
+                <div className={`break-words leading-snug ${r.ref === "Direct" ? "" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Meal plan · Pax</div>
+                <div className="leading-snug">
+                  {r.plan || "—"} · {paxText(r.adults, r.children)}
+                </div>
+              </div>
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Arrival</div>
+                <div className="leading-snug">{r.arr || "—"}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Departure</div>
+                <div className="leading-snug">{r.dep || "—"}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Regd. no.</div>
+                <div className="leading-snug">{r.regd || "—"}</div>
+              </div>
+              <div>
+                <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Net tariff / night</div>
+                <div className="leading-snug tabular-nums">{money(r.net)}</div>
+              </div>
+            </div>
+
+            {c ? (
+              <div className="mt-3">
+                <ChargeLine label="Room charges" amount={c.room} color="#2f5fd0" always />
+                <ChargeLine label="F & B" amount={c.fb} color="#e08a1a" />
+                <ChargeLine label="Laundry" amount={c.laundry} color="#12a39a" />
+                <ChargeLine label="Telephone" amount={c.phone} color="#8a55c9" />
+                <ChargeLine label="Misc." amount={c.misc} color="#c0528a" />
+                <ChargeLine label="Paid out" amount={c.paidOut} color="#7a6f5c" />
+                <ChargeLine label="Taxes" amount={c.taxes} color="#5b6b7d" />
+                <div className="mt-1 border-t border-black/10 pt-1">
+                  <ChargeLine label="Total" amount={c.total} color="#241d12" always strong />
+                  <ChargeLine label="Transfer from other bills" amount={c.transfer} color="#4a4fc4" />
+                  <ChargeLine label="Advance received" amount={-r.adv} color="#2f8a44" />
+                </div>
+                <div className={`mt-2 flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2.5 ${c.balance > 0.005 ? "bg-[#fdeceb] text-[#a11d22]" : "bg-[#e8f5ea] text-[#1f6d33]"}`}>
+                  <span className="text-[12.5px] font-semibold uppercase tracking-wide">Balance payable</span>
+                  <span className="text-[19px] font-semibold tabular-nums">{money(c.balance)}</span>
+                </div>
+                <p className="mt-2.5 text-[11.5px] leading-relaxed text-[#8a7f6b]">
+                  {c.upto ? `Charges posted up to ${c.upto}${c.nights ? ` (${c.nights} ${c.nights === 1 ? "night" : "nights"})` : ""}.` : "No night has been posted for this room yet."} Today&apos;s room rent is added at
+                  the Night Audit.
+                </p>
+              </div>
+            ) : (
+              <p className="mt-3 text-[12.5px] text-[#7a6f5c]">The bill summary is not sent by this hotel computer yet.</p>
+            )}
+          </>
+        )}
+      </div>
+    </div>
+  );
+}
+
+/** Room status: all rooms as coloured tiles, by category. Tap a room for the guest and the bill summary. */
+function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel: string; onClose: () => void }) {
+  const { cats, count } = roomTiles(occ);
+  const [sel, setSel] = useState<Tile | null>(null);
+  const due = occ.rooms.reduce((a, r) => a + (r.sum ? r.sum.balance : 0), 0);
+  const anySum = occ.rooms.some((r) => r.sum);
+  // the phone's own Back button closes the screen instead of leaving the app
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    history.pushState({ rs: 1 }, "");
+    const onPop = () => close.current();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
+      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] font-semibold">Room status</div>
+            <div className="truncate text-[11px] text-white/60">
+              {hotel ? `${hotel} · ` : ""}as of {niceAsOf(asof) || "the last sync"}
+            </div>
+          </div>
+        </div>
+        <div className="mx-auto mt-3 flex max-w-xl flex-wrap gap-1.5">
+          {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
+            <span key={k} className={`rounded-md px-2 py-1 text-[11.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
+              {ST_NAME[k]} {count[k]}
+            </span>
+          ))}
+        </div>
+        {anySum && (
+          <div className="mx-auto mt-2 max-w-xl text-[12px] text-white/70">
+            Balance payable, all rooms in house: <span className="font-semibold tabular-nums text-white">₹{money(due, 0)}</span>
+          </div>
+        )}
+      </div>
+
+      <div className={`flex-1 overflow-y-auto px-4 ${sel ? "pb-[62vh]" : "pb-[calc(env(safe-area-inset-bottom)+24px)]"}`}>
+        <div className="mx-auto max-w-xl">
+          {cats.map((c) => (
+            <section key={c.name || "-"} className="mt-4">
+              <div className="mb-2 flex items-baseline justify-between">
+                <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-[#6e6350]">{c.name || "Other rooms"}</h3>
+                <span className="text-[11.5px] text-[#8a7f6b]">{c.tiles.length} rooms</span>
+              </div>
+              <div className="grid grid-cols-5 gap-1.5">
+                {c.tiles.map((t) => (
+                  <button
+                    key={t.room}
+                    onClick={() => setSel(t)}
+                    className={`h-11 rounded-lg text-[14px] font-semibold tabular-nums active:opacity-80 ${ST_TILE[t.st]} ${sel?.room === t.room ? "outline outline-2 outline-offset-2 outline-[#e39a1b]" : ""}`}
+                  >
+                    {t.room}
+                  </button>
+                ))}
+              </div>
+            </section>
+          ))}
+          <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+            Tap a room to see the guest and the bill so far.
+            <br />
+            Same rooms and colours as Room Status (F2) in CHECKIN, as of the time shown above.
+          </p>
+        </div>
+      </div>
+
+      {sel && <RoomDetail tile={sel} onClose={() => setSel(null)} />}
+    </div>
   );
 }
 
