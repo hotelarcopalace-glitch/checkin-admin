@@ -577,6 +577,21 @@ function RoomButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
   );
 }
 
+/**
+ * The bill of a room in house. CHECKIN posts the room rent at the Night Audit, so a room that arrived today has
+ * nothing posted yet: for such a room today's rent (net tariff) and its GST are added here, as they will be posted.
+ * A plan whose name ends in "AI" has the tax inside the tariff, so the tax is taken out of the rent, not added to it.
+ */
+function billOf(r: OccRow): (Charges & { today: boolean }) | null {
+  const c = r.sum;
+  if (!c) return null;
+  if (c.nights > 0 || Math.abs(c.room) >= 0.005 || r.net <= 0) return { ...c, today: false };
+  const gst = r.gst ?? 0;
+  const inside = /AI$/i.test(r.plan);
+  const room = inside ? Math.max(r.net - gst, 0) : r.net;
+  return { ...c, room: c.room + room, taxes: c.taxes + gst, total: c.total + room + gst, balance: c.balance + room + gst, today: true };
+}
+
 /** One amount on a room card: short label on the left, the amount in its own colour on the right. */
 function CardLine({ label, amount, color, always, strong }: { label: string; amount: number; color: string; always?: boolean; strong?: boolean }) {
   if (!always && Math.abs(amount) < 0.005) return null;
@@ -601,7 +616,7 @@ const ST_HEAD: Record<RoomSt, string> = {
 /** One room as a card, like the board in CHECKIN: a room in house shows its guest and bill on the card itself. */
 function RoomCard({ tile, selected, onOpen }: { tile: Tile; selected: boolean; onOpen: () => void }) {
   const r = tile.row;
-  const c = r?.sum ?? null;
+  const c = r ? billOf(r) : null;
   return (
     <button
       onClick={onOpen}
@@ -623,6 +638,7 @@ function RoomCard({ tile, selected, onOpen }: { tile: Tile; selected: boolean; o
           <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">
             {r.plan ? `${r.plan} · ` : ""}Pax {paxText(r.adults, r.children)}
           </div>
+          {r.arr && <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">Arr. {r.arr}</div>}
           {c ? (
             <>
               <div className="mt-1.5 space-y-0.5 border-t border-black/10 pt-1.5">
@@ -643,6 +659,7 @@ function RoomCard({ tile, selected, onOpen }: { tile: Tile; selected: boolean; o
                 <span className="text-[10.5px] font-semibold uppercase tracking-wide">Balance</span>
                 <span className="text-[13.5px] font-semibold tabular-nums">{money(c.balance)}</span>
               </div>
+              {c.today && <div className="mt-1 text-[10.5px] leading-snug text-[#8a7f6b]">Today&apos;s rent{r.gst !== null ? " + GST" : ""}, not posted yet</div>}
             </>
           ) : (
             <div className="mt-1.5 border-t border-black/10 pt-1.5 text-[11px] text-[#8a7f6b]">Bill not sent yet</div>
@@ -672,7 +689,7 @@ function ChargeLine({ label, amount, color, always, strong }: { label: string; a
 /** Guest, reference, plan, pax and the bill summary of one room; a short note for a room that is not occupied. */
 function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
   const r = tile.row;
-  const c = r?.sum ?? null;
+  const c = r ? billOf(r) : null;
   return (
     <div className="fixed inset-x-0 bottom-0 z-30 max-h-[78vh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+18px)] pt-3 text-[#241d12] shadow-[0_-8px_30px_rgba(0,0,0,0.25)]">
       <div className="mx-auto max-w-xl">
@@ -748,8 +765,9 @@ function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
                   <span className="text-[19px] font-semibold tabular-nums">{money(c.balance)}</span>
                 </div>
                 <p className="mt-2.5 text-[11.5px] leading-relaxed text-[#8a7f6b]">
-                  {c.upto ? `Charges posted up to ${c.upto}${c.nights ? ` (${c.nights} ${c.nights === 1 ? "night" : "nights"})` : ""}.` : "No night has been posted for this room yet."} Today&apos;s room rent is added at
-                  the Night Audit.
+                  {c.today
+                    ? "Arrived today: nothing is posted yet, so today's room rent and its GST are shown as they will be posted at the Night Audit."
+                    : `${c.upto ? `Charges posted up to ${c.upto}${c.nights ? ` (${c.nights} ${c.nights === 1 ? "night" : "nights"})` : ""}.` : "No night has been posted for this room yet."} Today's room rent is added at the Night Audit.`}
                 </p>
               </div>
             ) : (
@@ -766,7 +784,7 @@ function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
 function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel: string; onClose: () => void }) {
   const { cats, count } = roomTiles(occ);
   const [sel, setSel] = useState<Tile | null>(null);
-  const due = occ.rooms.reduce((a, r) => a + (r.sum ? r.sum.balance : 0), 0);
+  const due = occ.rooms.reduce((a, r) => a + (billOf(r)?.balance ?? 0), 0);
   const anySum = occ.rooms.some((r) => r.sum);
   // the phone's own Back button closes the screen instead of leaving the app
   const close = useRef(onClose);
@@ -823,7 +841,8 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
             </section>
           ))}
           <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
-            Bill = charges posted to the room so far; today&apos;s room rent is added at the Night Audit. Tap a card for arrival, departure and tariff.
+            Bill = charges posted to the room so far; today&apos;s room rent is added at the Night Audit. A room that arrived today shows today&apos;s rent and GST. Tap a card
+            for departure and tariff.
             <br />
             Same rooms and colours as Room Status (F2) in CHECKIN, as of the time shown above.
           </p>
