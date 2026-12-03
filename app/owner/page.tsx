@@ -531,9 +531,9 @@ function OccButton({ occ, asof, onOpen }: { occ: Occ; asof: string; onOpen: () =
 type RoomSt = "O" | "D" | "V" | "N" | "B";
 const ST_NAME: Record<RoomSt, string> = { O: "Occupied", D: "Departure", V: "Vacant", N: "Not ready", B: "Blocked" };
 const ST_TILE: Record<RoomSt, string> = {
-  O: "bg-[#dfe6ff] text-[#1a37b0] ring-1 ring-[#1a37b0]/25",
+  O: "bg-[#2443c2] text-white",
   D: "bg-[#12b3c4] text-white",
-  V: "bg-white text-[#178a36] ring-1 ring-black/10",
+  V: "bg-[#e9f6ec] text-[#178a36] ring-1 ring-[#178a36]/20",
   N: "bg-[#c1272d] text-white",
   B: "bg-[#161616] text-white ring-1 ring-white/25",
 };
@@ -562,9 +562,9 @@ function RoomButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
     <button onClick={onOpen} className="mt-3 flex w-full items-center gap-3 rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
       <div className="min-w-0 flex-1">
         <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Room status</div>
-        <div className="mt-2 flex flex-wrap gap-1.5">
+        <div className="mt-2.5 flex flex-wrap gap-2">
           {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
-            <span key={k} className={`rounded-md px-2 py-1 text-[11.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
+            <span key={k} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
               {ST_NAME[k]} {count[k]}
             </span>
           ))}
@@ -813,7 +813,7 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
         </div>
         <div className="mx-auto mt-3 flex max-w-xl flex-wrap gap-1.5">
           {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
-            <span key={k} className={`rounded-md px-2 py-1 text-[11.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
+            <span key={k} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
               {ST_NAME[k]} {count[k]}
             </span>
           ))}
