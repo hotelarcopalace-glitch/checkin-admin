@@ -24,6 +24,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  *                        |category|status O or D (leaving today)|departure YYYYMMDD|room|F&B|laundry|phone|misc|paid out|taxes|total
  *                        |transfer|posted up to YYYYMMDD|nights posted|balance payable
  *                        \nO|#C|category 1;category 2\nO|#|room|category|V or N or B\n.."}
+ *   Room sales (Reports > Accounts > Front Office > Daily Sales): "O|#SD|date;date;.." lists the days the hotel computer
+ *   sent (the running day and the last ten), and each "O|#S|date|O or C|fields" line is one room of that day - O = occupied
+ *   room (posted at the Night Audit), C = check-out room (charged on the day of check-out). The fields are separated by TABs:
+ *   room, regd no, guest, pax, ref, meal plan, invoice no, room, plan, F&B, laundry, phone, misc, paid out, taxes, round off,
+ *   total (empty = 0). It opens from the "Sold rooms" tile, for the day chosen at the top.
  *   Room status (the F2 screen of CHECKIN): the "O|#C|" line gives the categories in order and each "O|#|" line a room
  *   that is not occupied (V vacant, N not ready, B blocked). The charges are what has been posted to the room so far
  *   (up to the last night audit); balance payable = total + transfer - advance.
@@ -45,7 +50,8 @@ type Row = { head: boolean; label: string; t: number | null; m: number | null; y
 type Charges = { room: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; total: number; transfer: number; upto: string; nights: number; balance: number };
 type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string; plan: string; gst: number | null; gstEst: boolean; adv: number; cat?: string; st?: "O" | "D"; dep?: string; sum?: Charges | null };
 type FreeRoom = { room: string; cat: string; st: "V" | "N" | "B" };
-type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[] };
+type SaleRow = { out: boolean; room: string; regd: string; name: string; pax: string; ref: string; plan: string; inv: string; roomAmt: number; planAmt: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; round: number; total: number };
+type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]> };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
@@ -113,16 +119,27 @@ function parseOcc(text: unknown): Occ | undefined {
   const rooms: OccRow[] = [];
   let cats: string[] | undefined;
   let free: FreeRoom[] | undefined;
+  let sales: Record<string, SaleRow[]> | undefined;
   for (const line of text.split("\n")) {
     const p = line.split("|");
-    if (p[0] === "O" && p[1] === "#C") {
+    if (p[0] === "O" && p[1] === "#SD") {
+      sales = sales ?? {};
+      for (const d of (p[2] ?? "").split(";")) if (/^\d{8}$/.test(d)) sales[d] = sales[d] ?? [];
+    } else if (p[0] === "O" && p[1] === "#S") {
+      const f = (p[4] ?? "").split("\t");
+      const d = p[2] ?? "";
+      if (/^\d{8}$/.test(d) && f.length >= 17) {
+        sales = sales ?? {};
+        (sales[d] = sales[d] ?? []).push({ out: p[3] === "C", room: f[0], regd: f[1], name: f[2], pax: f[3], ref: f[4], plan: f[5], inv: f[6], roomAmt: n(f[7]), planAmt: n(f[8]), fb: n(f[9]), laundry: n(f[10]), phone: n(f[11]), misc: n(f[12]), paidOut: n(f[13]), taxes: n(f[14]), round: n(f[15]), total: n(f[16]) });
+      }
+    } else if (p[0] === "O" && p[1] === "#C") {
       cats = (p[2] ?? "").split(";").map((c) => c.trim()).filter(Boolean);
       free = free ?? [];
     } else if (p[0] === "O" && p[1] === "#") {
       if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
     } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null });
   }
-  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free };
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales };
 }
 
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
@@ -243,6 +260,7 @@ export default function OwnerPage() {
   const [sheet, setSheet] = useState(false);
   const [occOpen, setOccOpen] = useState(false);
   const [rsOpen, setRsOpen] = useState(false);
+  const [saleOpen, setSaleOpen] = useState(false);
   const lastFetch = useRef(0);
 
   const hotel = hotels.find((h) => h.hid === active) ?? hotels[0];
@@ -446,7 +464,7 @@ export default function OwnerPage() {
 
         {snap && rows && (
           <>
-            <Tiles rows={rows} period={period} />
+            <Tiles rows={rows} period={period} onSold={snap.occ?.sales ? () => setSaleOpen(true) : undefined} />
             {running && (
               <p className="mt-3 rounded-xl bg-[#fff6e3] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#7a5410]">
                 This day is still running. Collection and F&amp;B are as of now; sold rooms and room revenue are added when the Night Audit is done.
@@ -468,6 +486,9 @@ export default function OwnerPage() {
 
       {occOpen && snap?.occ && <OccSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setOccOpen(false)} />}
       {rsOpen && snap?.occ?.free && <RoomSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setRsOpen(false)} />}
+      {saleOpen && snap?.occ?.sales && sel && (
+        <SaleSheet rows={snap.occ.sales[sel]} date={sel} running={running} hotel={hotel.name || snap.name} onClose={() => setSaleOpen(false)} />
+      )}
 
       {sheet && (
         <HotelSheet
@@ -854,6 +875,152 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
   );
 }
 
+/* ---- Room sales: Reports > Accounts > Front Office > Daily Sales, one card per room. ---- */
+
+const SALE_HEAD = { occ: "bg-[#2443c2] text-white", out: "bg-[#c85a11] text-white" };
+const SALE_BOX = { occ: "bg-[#e6ebff] text-[#1a37b0]", out: "bg-[#fdeede] text-[#9c4508]" };
+
+/** One room of the Daily Sales report: the guest and what was charged to the room on that day. */
+function SaleCard({ r }: { r: SaleRow }) {
+  const k = r.out ? "out" : "occ";
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/10">
+      <div className={`flex items-baseline justify-between gap-2 px-3 py-2 ${SALE_HEAD[k]}`}>
+        <span className="text-[21px] font-semibold leading-none tabular-nums">{r.room || "—"}</span>
+        <span className="truncate text-[10.5px] font-semibold uppercase tracking-wide opacity-90">{r.out ? "Check out" : "Occupied"}</span>
+      </div>
+      <div className="flex flex-1 flex-col px-3 pb-2.5 pt-2">
+        <div className="line-clamp-2 break-words text-[13px] font-semibold leading-snug text-[#241d12]">{r.name || "—"}</div>
+        {r.ref && <div className={`mt-0.5 truncate text-[11.5px] ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>}
+        <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">
+          {r.plan ? `${r.plan} · ` : ""}Pax {r.pax || "—"}
+        </div>
+        {r.out && r.inv && <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">Inv. {r.inv}</div>}
+        <div className="mt-1.5 space-y-0.5 border-t border-black/10 pt-1.5">
+          <CardLine label="Room" amount={r.roomAmt} color="#2f5fd0" always={!r.out} />
+          <CardLine label="Plan" amount={r.planAmt} color="#7a5cc0" />
+          <CardLine label="F & B" amount={r.fb} color="#c97712" />
+          <CardLine label="Laundry" amount={r.laundry} color="#0e8f87" />
+          <CardLine label="Tel." amount={r.phone} color="#8a55c9" />
+          <CardLine label="Misc." amount={r.misc} color="#c0528a" />
+          <CardLine label="Paid out" amount={r.paidOut} color="#7a6f5c" />
+          <CardLine label="Taxes" amount={r.taxes} color="#5b6b7d" />
+          <CardLine label="Round off" amount={r.round} color="#7a6f5c" />
+        </div>
+        <div className="mt-auto pt-1.5">
+          <div className={`flex items-baseline justify-between gap-2 rounded-lg px-2 py-1.5 ${SALE_BOX[k]}`}>
+            <span className="text-[10.5px] font-semibold uppercase tracking-wide">Sale</span>
+            <span className="text-[13.5px] font-semibold tabular-nums">{money(r.total)}</span>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** Room sales of one day: occupied rooms and check-out rooms, each in its own colour, with the sale of every room. */
+function SaleSheet({ rows, date, running, hotel, onClose }: { rows: SaleRow[] | undefined; date: string; running: boolean; hotel: string; onClose: () => void }) {
+  const occ = (rows ?? []).filter((r) => !r.out);
+  const out = (rows ?? []).filter((r) => r.out);
+  const sum = (a: SaleRow[]) => a.reduce((t, r) => t + r.total, 0);
+  // the phone's own Back button closes the screen instead of leaving the app
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    history.pushState({ sale: 1 }, "");
+    const onPop = () => close.current();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  const groups = [
+    { key: "occ" as const, title: "Occupied rooms", list: occ },
+    { key: "out" as const, title: "Check-out rooms", list: out },
+  ];
+  return (
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
+      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] font-semibold">Room sales</div>
+            <div className="truncate text-[11px] text-white/60">
+              {hotel ? `${hotel} · ` : ""}
+              {niceDate(date)}
+            </div>
+          </div>
+        </div>
+        {rows && (
+          <>
+            <div className="mx-auto mt-3 flex max-w-xl flex-wrap gap-1.5">
+              {groups.map((g) => (
+                <span key={g.key} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${SALE_HEAD[g.key]}`}>
+                  {g.key === "occ" ? "Occupied" : "Check out"} {g.list.length} · ₹{money(sum(g.list), 0)}
+                </span>
+              ))}
+            </div>
+            <div className="mx-auto mt-2 max-w-xl text-[12px] text-white/70">
+              Total sale of the day, with taxes: <span className="font-semibold tabular-nums text-white">₹{money(sum(occ) + sum(out), 0)}</span>
+            </div>
+          </>
+        )}
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+        <div className="mx-auto max-w-3xl">
+          {!rows && (
+            <p className="mt-10 text-center text-[13px] leading-relaxed text-[#7a6f5c]">
+              Room-wise sale is not kept for this date.
+              <br />
+              The hotel computer sends it for the running day and the ten days before it.
+            </p>
+          )}
+          {rows && rows.length === 0 && (
+            <p className="mt-10 text-center text-[13px] leading-relaxed text-[#7a6f5c]">
+              {running ? "Nothing posted yet for today. Occupied rooms are added when the Night Audit is done." : "No room sale on this day."}
+            </p>
+          )}
+          {rows &&
+            groups.map(
+              (g) =>
+                g.list.length > 0 && (
+                  <section key={g.key} className="mt-4">
+                    <div className="mb-2 flex items-baseline justify-between">
+                      <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-[#6e6350]">{g.title}</h3>
+                      <span className="text-[11.5px] tabular-nums text-[#8a7f6b]">
+                        {g.list.length} {g.list.length === 1 ? "room" : "rooms"} · ₹{money(sum(g.list))}
+                      </span>
+                    </div>
+                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                      {g.list.map((r, i) => (
+                        <SaleCard key={`${r.room}-${r.regd}-${r.inv}-${i}`} r={r} />
+                      ))}
+                    </div>
+                  </section>
+                ),
+            )}
+          {rows && rows.length > 0 && (
+            <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+              {running && (
+                <>
+                  This day is still running: occupied rooms are added when the Night Audit is done.
+                  <br />
+                </>
+              )}
+              Occupied rooms = charges posted at the Night Audit. Check-out rooms = what was charged on the day of check-out.
+              <br />
+              Same figures as Reports › Accounts › Front Office › Daily Sales in CHECKIN (cover charges added to the room, allowances taken off).
+            </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
 /** The Occupancy List: room, regd. no., guest, pax, reference (Direct or the company) and net tariff. */
 function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel: string; onClose: () => void }) {
   const total = occ.rooms.reduce((a, r) => a + r.net, 0);
@@ -971,7 +1138,7 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
   );
 }
 
-function Tiles({ rows, period }: { rows: Row[]; period: Period }) {
+function Tiles({ rows, period, onSold }: { rows: Row[]; period: Period; onSold?: () => void }) {
   const sold = find(rows, "SOLD ROOMS");
   const occ = find(rows, "% of OCCUPANCY");
   const coll = find(rows, "Total :");
@@ -979,11 +1146,18 @@ function Tiles({ rows, period }: { rows: Row[]; period: Period }) {
   const tile = "rounded-2xl bg-white px-3 py-3 shadow-sm ring-1 ring-black/5";
   return (
     <div className="mt-4 grid grid-cols-3 gap-2.5">
-      <div className={tile}>
+      <button onClick={onSold} disabled={!onSold} className={`${tile} text-left ${onSold ? "active:bg-[#fbf7ef]" : ""}`}>
         <div className="text-[11px] font-medium uppercase tracking-wide text-[#8a7f6b]">Sold rooms</div>
-        <div className="mt-1 text-[24px] font-semibold leading-none tabular-nums">{sold && sold[period] !== null ? Math.round(sold[period]!).toLocaleString("en-IN") : "—"}</div>
+        <div className="mt-1 flex items-center justify-between gap-1">
+          <span className="text-[24px] font-semibold leading-none tabular-nums">{sold && sold[period] !== null ? Math.round(sold[period]!).toLocaleString("en-IN") : "—"}</span>
+          {onSold && (
+            <svg width="15" height="15" viewBox="0 0 12 12" className="shrink-0 text-[#b07410]" aria-hidden>
+              <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          )}
+        </div>
         <div className="mt-1.5 text-[11.5px] text-[#8a7f6b]">{occ && occ[period] !== null ? `${occ[period]!.toFixed(1)}% occupied` : " "}</div>
-      </div>
+      </button>
       <div className={tile}>
         <div className="text-[11px] font-medium uppercase tracking-wide text-[#8a7f6b]">Collection</div>
         <div className="mt-1 text-[24px] font-semibold leading-none tabular-nums">{compact(coll ? coll[period] : null)}</div>
