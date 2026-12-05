@@ -105,6 +105,41 @@ function parseRows(text: string): Row[] {
   return rows;
 }
 
+/**
+ * Collection and Outstanding as two separate blocks. The report's COLLECTION block carries B.T.C. (bills sent to a
+ * company's account) and IN HOUSE (O.S.) (what the guests in house owe): neither is money received, so they move to
+ * a block of their own with their total, Outstanding = B.T.C. + In house.
+ * A CHECKIN.exe from before 05-12-2026 lists B.T.C. above "Total :" and counts it in that total; it is then taken out
+ * of the total here, so that Collection means the same on every day (cash + bank + card + e-wallet).
+ * Safe to run again on rows that were already shaped.
+ */
+function shapeRows(rows: Row[]): Row[] {
+  const is = (r: Row, k: string) => !r.head && norm(r.label) === k;
+  if (rows.some((r) => r.head && norm(r.label) === "OUTSTANDING")) return rows;
+  const h = rows.findIndex((r) => r.head && norm(r.label) === "COLLECTION");
+  if (h < 0) return rows;
+  let end = rows.findIndex((r, i) => i > h && r.head);
+  if (end < 0) end = rows.length;
+  const block = rows.slice(h + 1, end);
+  const bi = block.findIndex((r) => is(r, "BTC"));
+  const gi = block.findIndex((r) => is(r, "INHOUSEOS"));
+  if (bi < 0 && gi < 0) return rows;
+  const ti = block.findIndex((r) => is(r, "TOTAL"));
+  const btc = bi >= 0 ? block[bi] : null;
+  const inh = gi >= 0 ? block[gi] : null;
+  const less = (a: number | null, b: number | null | undefined) => (a === null ? null : Math.round((a - (b ?? 0)) * 100) / 100);
+  const plus = (a: number | null | undefined, b: number | null | undefined) => (a == null && b == null ? null : Math.round(((a ?? 0) + (b ?? 0)) * 100) / 100);
+  const inTotal = btc !== null && ti >= 0 && bi < ti;
+  const coll = block
+    .filter((_, i) => i !== bi && i !== gi)
+    .map((r) => (inTotal && is(r, "TOTAL") ? { ...r, t: less(r.t, btc.t), m: less(r.m, btc.m), y: less(r.y, btc.y) } : r));
+  const out: Row[] = [{ head: true, label: "OUTSTANDING", t: null, m: null, y: null }];
+  if (btc) out.push(btc);
+  if (inh) out.push(inh);
+  out.push({ head: false, label: "TOTAL OUTSTANDING", t: plus(btc?.t, inh?.t), m: plus(btc?.m, inh?.m), y: plus(btc?.y, inh?.y) });
+  return [...rows.slice(0, h + 1), ...coll, ...out, ...rows.slice(end)];
+}
+
 /** "202611291128" -> "29/11/26 11:28" (as CHECKIN shows it); "" when the hotel computer did not send it. */
 function niceArr(s: string | undefined) {
   if (!s || !/^\d{8}/.test(s)) return "";
@@ -252,7 +287,7 @@ export default function OwnerPage() {
   const [ready, setReady] = useState(false);
   const [hotels, setHotels] = useState<Hotel[]>([]);
   const [active, setActive] = useState("");
-  const [snap, setSnap] = useState<Snapshot | null>(null);
+  const [rawSnap, setSnap] = useState<Snapshot | null>(null);
   const [state, setState] = useState<LoadState>("idle");
   const [date, setDate] = useState("");
   const [period, setPeriod] = useState<Period>("t");
@@ -325,6 +360,9 @@ export default function OwnerPage() {
     document.addEventListener("visibilitychange", onShow);
     return () => document.removeEventListener("visibilitychange", onShow);
   }, [hotel, refresh]);
+
+  // Collection and Outstanding apart, on every day (also on what this phone saved before)
+  const snap = useMemo(() => (rawSnap ? { ...rawSnap, days: Object.fromEntries(Object.entries(rawSnap.days).map(([d, r]) => [d, shapeRows(r)])) } : null), [rawSnap]);
 
   const dates = useMemo(() => (snap ? Object.keys(snap.days).sort() : []), [snap]);
 
@@ -1237,16 +1275,16 @@ function Trend({
   );
 }
 
-/** The report's own sections, in its own order: TOTAL SUMMARY, COLLECTION, OCCUPANCY ANALYSIS. */
+/** The report's own sections, in its own order: TOTAL SUMMARY, COLLECTION, OUTSTANDING (see shapeRows), OCCUPANCY ANALYSIS. */
 function Sections({ rows, period }: { rows: Row[]; period: Period }) {
   const sections: { title: string; rows: Row[] }[] = [];
   for (const r of rows) {
     if (r.head || !sections.length) sections.push({ title: r.head ? r.label : "Summary", rows: [] });
     if (!r.head) sections[sections.length - 1].rows.push(r);
   }
-  const titles: Record<string, string> = { TOTALSUMMARY: "Sales", COLLECTION: "Collection", OCCUPANCYANALYSIS: "Rooms" };
+  const titles: Record<string, string> = { TOTALSUMMARY: "Sales", COLLECTION: "Collection", OUTSTANDING: "Outstanding", OCCUPANCYANALYSIS: "Rooms" };
   // the line that totals the lines above it, per section
-  const totals: Record<string, string> = { TOTALSUMMARY: "TOTALSALE", COLLECTION: "TOTAL" };
+  const totals: Record<string, string> = { TOTALSUMMARY: "TOTALSALE", COLLECTION: "TOTAL", OUTSTANDING: "TOTALOUTSTANDING" };
   return (
     <>
       {sections.map((s) => {
@@ -1275,6 +1313,12 @@ function Sections({ rows, period }: { rows: Row[]; period: Period }) {
                 );
               })}
             </ul>
+            {key === "OUTSTANDING" && (
+              <p className="border-t border-[#f5efe4] px-4 py-2.5 text-[11.5px] leading-snug text-[#8a7f6b]">
+                Not received yet, so not part of the collection. B.T.C. = bills put on a company&apos;s account in this period. In house = what the guests staying in the
+                hotel owed at the end of this day (the In-House Guest Ledger).
+              </p>
+            )}
           </section>
         );
       })}
@@ -1291,7 +1335,7 @@ function pretty(label: string) {
     "TOTAL": "Total collection",
     "ROOMRENTAVRG": "Average room rent",
     "%OFOCCUPANCY": "Occupancy",
-    "INHOUSEOS": "In house (outstanding)",
+    "INHOUSEOS": "In house (guests' balance)",
     "MISCSERVICES": "Misc. services",
   };
   const k = norm(label);
