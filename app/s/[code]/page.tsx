@@ -127,6 +127,8 @@ type Status =
 /** The part of an ID photo that is kept, as fractions of the picture (0..1). */
 type CropRect = { x0: number; y0: number; x1: number; y1: number };
 type CropDrag = "tl" | "tr" | "bl" | "br" | "move";
+/** What the adjust step holds: an ID card's front / back, the passport page, a QR / barcode photo. */
+type AdjSide = "f" | "b" | "p" | "q";
 const CROP_FULL: CropRect = { x0: 0, y0: 0, x1: 1, y1: 1 };
 const CROP_MIN = 0.15; // the frame cannot be made smaller than this part of the picture
 
@@ -153,7 +155,8 @@ export default function AadhaarScanPage() {
   const cropBoxRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ mode: CropDrag; x: number; y: number; r: CropRect } | null>(null);
   // side "p" = the passport photo page (read on the phone, not sent as a picture)
-  const [crop, setCrop] = useState<{ side: "f" | "b" | "p"; n: number } | null>(null);
+  // "q" = a photo of a QR / barcode (read on the phone too)
+  const [crop, setCrop] = useState<{ side: AdjSide; n: number } | null>(null);
   const [rect, setRect] = useState<CropRect>(CROP_FULL);
   const zxRef = useRef<ZX | null>(null);
   const busyRef = useRef(false);
@@ -578,24 +581,36 @@ export default function AadhaarScanPage() {
     };
   }, [valid, camId, decodeCanvas, getNative, handleText, loadZx]);
 
-  /** "Take a photo" path: full-resolution picture from the phone's own camera app. */
-  const onPhoto = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
+  /**
+   * "Take a photo" path: full-resolution picture from the phone's own camera app. It comes
+   * here from the "adjust" step (sendCrop), already trimmed to the QR / barcode.
+   */
+  const readQrPhoto = useCallback(
+    async (bmp: HTMLCanvasElement) => {
       setStatus({ kind: "reading" });
       try {
-        const bmp = await createImageBitmap(file);
         const scale = Math.min(1, 3200 / Math.max(bmp.width, bmp.height));
         const canvas = document.createElement("canvas");
-        canvas.width = Math.round(bmp.width * scale);
-        canvas.height = Math.round(bmp.height * scale);
+        canvas.width = Math.max(1, Math.round(bmp.width * scale));
+        canvas.height = Math.max(1, Math.round(bmp.height * scale));
         const g = canvas.getContext("2d", { willReadFrequently: true });
         if (!g) throw new Error("canvas");
         g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-        bmp.close?.();
         let text = await decodeCanvas(canvas, true);
+        if (!text && Math.max(canvas.width, canvas.height) < 1500) {
+          // a tightly framed code is a small picture: read it once more enlarged
+          const k = Math.min(3, 1800 / Math.max(canvas.width, canvas.height));
+          const up = document.createElement("canvas");
+          up.width = Math.round(canvas.width * k);
+          up.height = Math.round(canvas.height * k);
+          const ug = up.getContext("2d", { willReadFrequently: true });
+          if (ug) {
+            ug.imageSmoothingEnabled = true;
+            ug.imageSmoothingQuality = "high";
+            ug.drawImage(canvas, 0, 0, up.width, up.height);
+            text = await decodeCanvas(up, true);
+          }
+        }
         if (!text) {
           // Over-inked print: thinner-black copies, at the picture's own size, halved and
           // enlarged. The thinning works per pixel, so how much it does depends on the pixels
@@ -769,11 +784,11 @@ export default function AadhaarScanPage() {
    * shown with a frame (the "adjust" step below) so that the table / background around the card
    * can be cut away; nothing is sent until the user presses the send button there.
    */
-  const openAdjust = useCallback(async (file: File, side: "f" | "b" | "p") => {
+  const openAdjust = useCallback(async (file: File, side: AdjSide) => {
     try {
       const bmp = await createImageBitmap(file);
-      // the passport page is read by OCR afterwards: keep more of its pixels
-      const k = Math.min(1, (side === "p" ? 3600 : 2400) / Math.max(bmp.width, bmp.height));
+      // the passport page and a QR are read afterwards: keep more of their pixels
+      const k = Math.min(1, (side === "p" || side === "q" ? 3600 : 2400) / Math.max(bmp.width, bmp.height));
       const c = document.createElement("canvas");
       c.width = Math.max(1, Math.round(bmp.width * k));
       c.height = Math.max(1, Math.round(bmp.height * k));
@@ -794,6 +809,16 @@ export default function AadhaarScanPage() {
       const file = e.target.files?.[0];
       e.target.value = "";
       if (file) void openAdjust(file, idSideRef.current);
+    },
+    [openAdjust]
+  );
+
+  /** "Photo lekar scan karein": the photo goes to the adjust step, then to readQrPhoto. */
+  const onPhoto = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (file) void openAdjust(file, "q");
     },
     [openAdjust]
   );
@@ -910,8 +935,9 @@ export default function AadhaarScanPage() {
     const sy = Math.round(rect.y0 * w.height);
     const sw = Math.max(1, Math.min(w.width - sx, Math.round((rect.x1 - rect.x0) * w.width)));
     const sh = Math.max(1, Math.min(w.height - sy, Math.round((rect.y1 - rect.y0) * w.height)));
-    if (crop.side === "p") {
-      // passport: the framed part is read here on the phone; the picture itself goes nowhere
+    if (crop.side === "p" || crop.side === "q") {
+      // passport / QR: the framed part is read here on the phone; the picture itself goes nowhere
+      const kind = crop.side;
       const cut = document.createElement("canvas");
       cut.width = sw;
       cut.height = sh;
@@ -919,8 +945,8 @@ export default function AadhaarScanPage() {
       setCrop(null);
       if (g) g.drawImage(w, sx, sy, sw, sh, 0, 0, sw, sh);
       dropWork();
-      if (g) await readPassport(cut);
-      else setStatus({ kind: "error", msg: "Passport padh nahi paaya. Internet dekh kar dobara photo lein." });
+      if (g) await (kind === "p" ? readPassport(cut) : readQrPhoto(cut));
+      else setStatus({ kind: "error", msg: "Photo padh nahi paaya. Dobara photo lein." });
       cut.width = 1;
       cut.height = 1;
       return;
@@ -969,7 +995,7 @@ export default function AadhaarScanPage() {
     } finally {
       dropWork();
     }
-  }, [code, crop, rect, dropWork, readPassport]);
+  }, [code, crop, rect, dropWork, readPassport, readQrPhoto]);
 
   // The "sent" ticks belong to one guest: clear them after two minutes (the server has
   // dropped an uncollected photo by then anyway).
@@ -1259,7 +1285,7 @@ export default function AadhaarScanPage() {
         </div>
       )}
 
-      {/* ID photo / passport page: adjust step - drag the frame so that only the card or the page is kept */}
+      {/* ID photo / passport page / QR photo: adjust step - drag the frame so that only that part is kept */}
       {crop && (
         <div
           role="dialog"
@@ -1280,12 +1306,18 @@ export default function AadhaarScanPage() {
           }}
         >
           <div style={{ fontSize: 18, fontWeight: 700, textAlign: "center" }}>
-            {crop.side === "p" ? "Passport — sirf photo wala panna rakhein" : `${crop.side === "f" ? "Front" : "Back"} photo — sirf card rakhein`}
+            {crop.side === "p"
+              ? "Passport — sirf photo wala panna rakhein"
+              : crop.side === "q"
+                ? "QR — sirf QR wala hissa rakhein"
+                : `${crop.side === "f" ? "Front" : "Back"} photo — sirf card rakhein`}
           </div>
           <div style={{ fontSize: 14, lineHeight: 1.4, opacity: 0.85, textAlign: "center", maxWidth: 520 }}>
             {crop.side === "p"
               ? "Peele frame ke kone ungli se khinch kar panne ke kinaron tak laayein. Neeche ki do line (<<< wali) frame ke andar poori rahein."
-              : "Peele frame ke kone ungli se khinch kar card ke kinaron tak laayein. Frame ko beech se pakad kar khiska bhi sakte hain."}
+              : crop.side === "q"
+                ? "Peele frame ke kone ungli se khinch kar QR / barcode ke aas paas tak laayein. Code ke charon taraf thodi khaali jagah rahne dein."
+                : "Peele frame ke kone ungli se khinch kar card ke kinaron tak laayein. Frame ko beech se pakad kar khiska bhi sakte hain."}
           </div>
           <div
             ref={cropBoxRef}
@@ -1350,7 +1382,7 @@ export default function AadhaarScanPage() {
             style={{ ...btn, flex: "none", width: "100%", maxWidth: 520, background: "#15803d", padding: "16px 10px", fontSize: 18 }}
             onClick={() => void sendCrop()}
           >
-            {crop.side === "p" ? "Passport padhein" : `${crop.side === "f" ? "Front" : "Back"} photo bhejein`}
+            {crop.side === "p" ? "Passport padhein" : crop.side === "q" ? "QR padhein" : `${crop.side === "f" ? "Front" : "Back"} photo bhejein`}
           </button>
           <div style={{ width: "100%", maxWidth: 520, display: "flex", gap: 10 }}>
             <button
@@ -1360,6 +1392,7 @@ export default function AadhaarScanPage() {
                 const side = crop.side;
                 closeCrop();
                 if (side === "p") passRef.current?.click();
+                else if (side === "q") fileRef.current?.click();
                 else takeIdPhoto(side);
               }}
             >
