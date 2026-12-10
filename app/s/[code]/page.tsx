@@ -152,7 +152,8 @@ export default function AadhaarScanPage() {
   const prevRef = useRef<HTMLCanvasElement>(null);
   const cropBoxRef = useRef<HTMLDivElement>(null);
   const dragRef = useRef<{ mode: CropDrag; x: number; y: number; r: CropRect } | null>(null);
-  const [crop, setCrop] = useState<{ side: "f" | "b"; n: number } | null>(null);
+  // side "p" = the passport photo page (read on the phone, not sent as a picture)
+  const [crop, setCrop] = useState<{ side: "f" | "b" | "p"; n: number } | null>(null);
   const [rect, setRect] = useState<CropRect>(CROP_FULL);
   const zxRef = useRef<ZX | null>(null);
   const busyRef = useRef(false);
@@ -643,12 +644,10 @@ export default function AadhaarScanPage() {
    * Every picture has its light evened out first (flattenLight): a shadow across the page made
    * the OCR lose the right-hand third of both lines on the first real passport tried.
    * All of this is in lib/mrz.ts, measured on that passport: 18 of 18 crops and sizes right.
+   * The picture comes from the "adjust" step (sendCrop), already trimmed to the page.
    */
-  const onPassport = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
+  const readPassport = useCallback(
+    async (bmp: HTMLCanvasElement) => {
       setStatus({ kind: "passreading" });
       try {
         if (!ocrRef.current) {
@@ -657,7 +656,6 @@ export default function AadhaarScanPage() {
           ocrRef.current = w as unknown as OcrWorker;
         }
         const ocr = ocrRef.current;
-        const bmp = await createImageBitmap(file);
         const canvas = document.createElement("canvas");
         /**
          * Draws a horizontal band of the page (from..to, as fractions of its height, after
@@ -753,7 +751,6 @@ export default function AadhaarScanPage() {
             if (code && passNo(code)) text = code;
           }
         }
-        bmp.close?.();
         if (!text) {
           setStatus({ kind: "passfail" });
           return;
@@ -772,13 +769,11 @@ export default function AadhaarScanPage() {
    * shown with a frame (the "adjust" step below) so that the table / background around the card
    * can be cut away; nothing is sent until the user presses the send button there.
    */
-  const onIdPhoto = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    e.target.value = "";
-    if (!file) return;
+  const openAdjust = useCallback(async (file: File, side: "f" | "b" | "p") => {
     try {
       const bmp = await createImageBitmap(file);
-      const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+      // the passport page is read by OCR afterwards: keep more of its pixels
+      const k = Math.min(1, (side === "p" ? 3600 : 2400) / Math.max(bmp.width, bmp.height));
       const c = document.createElement("canvas");
       c.width = Math.max(1, Math.round(bmp.width * k));
       c.height = Math.max(1, Math.round(bmp.height * k));
@@ -788,11 +783,30 @@ export default function AadhaarScanPage() {
       bmp.close?.();
       workRef.current = c;
       setRect(CROP_FULL);
-      setCrop((p) => ({ side: idSideRef.current, n: (p?.n ?? 0) + 1 }));
+      setCrop((p) => ({ side, n: (p?.n ?? 0) + 1 }));
     } catch {
       setStatus({ kind: "error", msg: "Photo khul nahi paaya. Dobara photo lein." });
     }
   }, []);
+
+  const onIdPhoto = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (file) void openAdjust(file, idSideRef.current);
+    },
+    [openAdjust]
+  );
+
+  /** Passport: the photo of the photo page goes to the same adjust step, then to readPassport. */
+  const onPassport = useCallback(
+    (e: React.ChangeEvent<HTMLInputElement>) => {
+      const file = e.target.files?.[0];
+      e.target.value = "";
+      if (file) void openAdjust(file, "p");
+    },
+    [openAdjust]
+  );
 
   // the picture of the adjust step, drawn small enough for the screen
   useEffect(() => {
@@ -892,12 +906,27 @@ export default function AadhaarScanPage() {
   const sendCrop = useCallback(async () => {
     const w = workRef.current;
     if (!w || !crop) return;
-    const side = crop.side;
-    const seq = ++idSeqRef.current;
     const sx = Math.round(rect.x0 * w.width);
     const sy = Math.round(rect.y0 * w.height);
     const sw = Math.max(1, Math.min(w.width - sx, Math.round((rect.x1 - rect.x0) * w.width)));
     const sh = Math.max(1, Math.min(w.height - sy, Math.round((rect.y1 - rect.y0) * w.height)));
+    if (crop.side === "p") {
+      // passport: the framed part is read here on the phone; the picture itself goes nowhere
+      const cut = document.createElement("canvas");
+      cut.width = sw;
+      cut.height = sh;
+      const g = cut.getContext("2d");
+      setCrop(null);
+      if (g) g.drawImage(w, sx, sy, sw, sh, 0, 0, sw, sh);
+      dropWork();
+      if (g) await readPassport(cut);
+      else setStatus({ kind: "error", msg: "Passport padh nahi paaya. Internet dekh kar dobara photo lein." });
+      cut.width = 1;
+      cut.height = 1;
+      return;
+    }
+    const side = crop.side;
+    const seq = ++idSeqRef.current;
     setCrop(null);
     setStatus({ kind: "idsending" });
     try {
@@ -940,7 +969,7 @@ export default function AadhaarScanPage() {
     } finally {
       dropWork();
     }
-  }, [code, crop, rect, dropWork]);
+  }, [code, crop, rect, dropWork, readPassport]);
 
   // The "sent" ticks belong to one guest: clear them after two minutes (the server has
   // dropped an uncollected photo by then anyway).
@@ -1230,12 +1259,12 @@ export default function AadhaarScanPage() {
         </div>
       )}
 
-      {/* ID photo: adjust step - drag the frame so that only the card is sent */}
+      {/* ID photo / passport page: adjust step - drag the frame so that only the card or the page is kept */}
       {crop && (
         <div
           role="dialog"
           aria-modal="true"
-          aria-label="ID photo adjust"
+          aria-label="Photo adjust"
           style={{
             position: "fixed",
             inset: 0,
@@ -1250,10 +1279,13 @@ export default function AadhaarScanPage() {
             boxSizing: "border-box",
           }}
         >
-          <div style={{ fontSize: 18, fontWeight: 700 }}>{crop.side === "f" ? "Front" : "Back"} photo &mdash; sirf card rakhein</div>
+          <div style={{ fontSize: 18, fontWeight: 700, textAlign: "center" }}>
+            {crop.side === "p" ? "Passport — sirf photo wala panna rakhein" : `${crop.side === "f" ? "Front" : "Back"} photo — sirf card rakhein`}
+          </div>
           <div style={{ fontSize: 14, lineHeight: 1.4, opacity: 0.85, textAlign: "center", maxWidth: 520 }}>
-            Peele frame ke kone ungli se khinch kar card ke kinaron tak laayein. Frame ko beech se pakad kar khiska
-            bhi sakte hain.
+            {crop.side === "p"
+              ? "Peele frame ke kone ungli se khinch kar panne ke kinaron tak laayein. Neeche ki do line (<<< wali) frame ke andar poori rahein."
+              : "Peele frame ke kone ungli se khinch kar card ke kinaron tak laayein. Frame ko beech se pakad kar khiska bhi sakte hain."}
           </div>
           <div
             ref={cropBoxRef}
@@ -1318,7 +1350,7 @@ export default function AadhaarScanPage() {
             style={{ ...btn, flex: "none", width: "100%", maxWidth: 520, background: "#15803d", padding: "16px 10px", fontSize: 18 }}
             onClick={() => void sendCrop()}
           >
-            {crop.side === "f" ? "Front" : "Back"} photo bhejein
+            {crop.side === "p" ? "Passport padhein" : `${crop.side === "f" ? "Front" : "Back"} photo bhejein`}
           </button>
           <div style={{ width: "100%", maxWidth: 520, display: "flex", gap: 10 }}>
             <button
@@ -1327,7 +1359,8 @@ export default function AadhaarScanPage() {
               onClick={() => {
                 const side = crop.side;
                 closeCrop();
-                takeIdPhoto(side);
+                if (side === "p") passRef.current?.click();
+                else takeIdPhoto(side);
               }}
             >
               Dobara photo lein
