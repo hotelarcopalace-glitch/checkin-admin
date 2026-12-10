@@ -124,6 +124,12 @@ type Status =
   | { kind: "notfound" }
   | { kind: "error"; msg: string };
 
+/** The part of an ID photo that is kept, as fractions of the picture (0..1). */
+type CropRect = { x0: number; y0: number; x1: number; y1: number };
+type CropDrag = "tl" | "tr" | "bl" | "br" | "move";
+const CROP_FULL: CropRect = { x0: 0, y0: 0, x1: 1, y1: 1 };
+const CROP_MIN = 0.15; // the frame cannot be made smaller than this part of the picture
+
 export default function AadhaarScanPage() {
   const params = useParams<{ code: string }>();
   const code = (params?.code ?? "").toUpperCase();
@@ -140,6 +146,14 @@ export default function AadhaarScanPage() {
   const idSideRef = useRef<"f" | "b">("f");
   const idSeqRef = useRef(0);
   const [idSent, setIdSent] = useState<{ f?: boolean; b?: boolean }>({});
+  // ID photo "adjust" step: the picture just taken waits here (only in memory) while the user
+  // trims away the table / background around the card; `n` makes the preview draw again.
+  const workRef = useRef<HTMLCanvasElement | null>(null);
+  const prevRef = useRef<HTMLCanvasElement>(null);
+  const cropBoxRef = useRef<HTMLDivElement>(null);
+  const dragRef = useRef<{ mode: CropDrag; x: number; y: number; r: CropRect } | null>(null);
+  const [crop, setCrop] = useState<{ side: "f" | "b"; n: number } | null>(null);
+  const [rect, setRect] = useState<CropRect>(CROP_FULL);
   const zxRef = useRef<ZX | null>(null);
   const busyRef = useRef(false);
   const lastRef = useRef<{ text: string; at: number } | null>(null);
@@ -754,59 +768,179 @@ export default function AadhaarScanPage() {
   );
 
   /**
-   * ID card photo (front or back): taken with the phone's own camera app, shrunk here to a
-   * JPEG of at most about 700 KB (the server refuses more than 900 KB) and posted to
-   * /api/aimg/<code>, where checkin.exe's "ID Photo" box picks it up. Not kept on this page.
+   * ID card photo (front or back): taken with the phone's own camera app. The picture is first
+   * shown with a frame (the "adjust" step below) so that the table / background around the card
+   * can be cut away; nothing is sent until the user presses the send button there.
    */
-  const onIdPhoto = useCallback(
-    async (e: React.ChangeEvent<HTMLInputElement>) => {
-      const file = e.target.files?.[0];
-      e.target.value = "";
-      if (!file) return;
-      const side = idSideRef.current;
-      const seq = ++idSeqRef.current;
-      setStatus({ kind: "idsending" });
-      try {
-        const bmp = await createImageBitmap(file);
-        const canvas = document.createElement("canvas");
-        let blob: Blob | null = null;
-        for (const [max, q] of [
-          [1600, 0.82],
-          [1280, 0.72],
-          [1024, 0.6],
-        ]) {
-          const k = Math.min(1, max / Math.max(bmp.width, bmp.height));
-          canvas.width = Math.max(1, Math.round(bmp.width * k));
-          canvas.height = Math.max(1, Math.round(bmp.height * k));
-          const g = canvas.getContext("2d");
-          if (!g) throw new Error("canvas");
-          g.drawImage(bmp, 0, 0, canvas.width, canvas.height);
-          blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", q));
-          if (blob && blob.size <= 700_000) break;
-        }
-        bmp.close?.();
-        if (!blob || blob.size > 880_000) throw new Error("size");
-        const res = await fetch(`/api/aimg/${code}?side=${side}`, {
-          method: "POST",
-          headers: { "Content-Type": "image/jpeg" },
-          body: blob,
-          cache: "no-store",
-        });
-        if (!res.ok) throw new Error(String(res.status));
-        setIdSent((p) => ({ ...p, [side]: true }));
-        setStatus({ kind: "idsent", side });
-        if (navigator.vibrate) navigator.vibrate(120);
-        await new Promise((r) => setTimeout(r, 4000));
-        // back to the scan message, unless another photo was sent meanwhile
-        if (idSeqRef.current === seq) {
-          setStatus((s) => (s.kind === "idsent" ? (trackRef.current ? { kind: "scanning" } : { kind: "nocamera" }) : s));
-        }
-      } catch {
-        setStatus({ kind: "error", msg: "Photo bhej nahi paaya. Internet dekh kar dobara photo lein." });
+  const onIdPhoto = useCallback(async (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = "";
+    if (!file) return;
+    try {
+      const bmp = await createImageBitmap(file);
+      const k = Math.min(1, 2400 / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.max(1, Math.round(bmp.width * k));
+      c.height = Math.max(1, Math.round(bmp.height * k));
+      const g = c.getContext("2d");
+      if (!g) throw new Error("canvas");
+      g.drawImage(bmp, 0, 0, c.width, c.height);
+      bmp.close?.();
+      workRef.current = c;
+      setRect(CROP_FULL);
+      setCrop((p) => ({ side: idSideRef.current, n: (p?.n ?? 0) + 1 }));
+    } catch {
+      setStatus({ kind: "error", msg: "Photo khul nahi paaya. Dobara photo lein." });
+    }
+  }, []);
+
+  // the picture of the adjust step, drawn small enough for the screen
+  useEffect(() => {
+    const w = workRef.current;
+    const p = prevRef.current;
+    if (!crop || !w || !p) return;
+    const k = Math.min(1, 1000 / Math.max(w.width, w.height));
+    p.width = Math.max(1, Math.round(w.width * k));
+    p.height = Math.max(1, Math.round(w.height * k));
+    p.getContext("2d")?.drawImage(w, 0, 0, p.width, p.height);
+  }, [crop]);
+
+  /** Drops the picture of the adjust step (it is not kept anywhere). */
+  const dropWork = useCallback(() => {
+    const w = workRef.current;
+    if (w) {
+      w.width = 1;
+      w.height = 1;
+    }
+    workRef.current = null;
+    dragRef.current = null;
+  }, []);
+
+  const closeCrop = useCallback(() => {
+    dropWork();
+    setCrop(null);
+  }, [dropWork]);
+
+  /** Turns the picture a quarter turn to the right (a card photographed sideways). */
+  const rotateCrop = useCallback(() => {
+    const w = workRef.current;
+    if (!w) return;
+    const c = document.createElement("canvas");
+    c.width = w.height;
+    c.height = w.width;
+    const g = c.getContext("2d");
+    if (!g) return;
+    g.translate(c.width, 0);
+    g.rotate(Math.PI / 2);
+    g.drawImage(w, 0, 0);
+    w.width = 1;
+    w.height = 1;
+    workRef.current = c;
+    setRect(CROP_FULL);
+    setCrop((p) => (p ? { ...p, n: p.n + 1 } : p));
+  }, []);
+
+  const cropDown = (mode: CropDrag) => (e: React.PointerEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    try {
+      cropBoxRef.current?.setPointerCapture(e.pointerId);
+    } catch {
+      /* the drag still works while the finger stays on the picture */
+    }
+    dragRef.current = { mode, x: e.clientX, y: e.clientY, r: rect };
+  };
+  const cropMove = (e: React.PointerEvent) => {
+    const d = dragRef.current;
+    const el = cropBoxRef.current;
+    if (!d || !el) return;
+    const box = el.getBoundingClientRect();
+    if (box.width < 1 || box.height < 1) return;
+    const dx = (e.clientX - d.x) / box.width;
+    const dy = (e.clientY - d.y) / box.height;
+    const lim = (v: number, lo: number, hi: number) => Math.min(hi, Math.max(lo, v));
+    let { x0, y0, x1, y1 } = d.r;
+    if (d.mode === "move") {
+      const w = x1 - x0;
+      const h = y1 - y0;
+      x0 = lim(x0 + dx, 0, 1 - w);
+      y0 = lim(y0 + dy, 0, 1 - h);
+      x1 = x0 + w;
+      y1 = y0 + h;
+    } else {
+      if (d.mode[1] === "l") x0 = lim(x0 + dx, 0, x1 - CROP_MIN);
+      else x1 = lim(x1 + dx, x0 + CROP_MIN, 1);
+      if (d.mode[0] === "t") y0 = lim(y0 + dy, 0, y1 - CROP_MIN);
+      else y1 = lim(y1 + dy, y0 + CROP_MIN, 1);
+    }
+    setRect({ x0, y0, x1, y1 });
+  };
+  const cropUp = (e: React.PointerEvent) => {
+    dragRef.current = null;
+    try {
+      cropBoxRef.current?.releasePointerCapture(e.pointerId);
+    } catch {
+      /* not captured */
+    }
+  };
+
+  /**
+   * Sends the framed part of the picture: shrunk to a JPEG of at most about 700 KB (the server
+   * refuses more than 900 KB) and posted to /api/aimg/<code>, where checkin.exe's "ID Photo"
+   * box picks it up. Not kept on this page.
+   */
+  const sendCrop = useCallback(async () => {
+    const w = workRef.current;
+    if (!w || !crop) return;
+    const side = crop.side;
+    const seq = ++idSeqRef.current;
+    const sx = Math.round(rect.x0 * w.width);
+    const sy = Math.round(rect.y0 * w.height);
+    const sw = Math.max(1, Math.min(w.width - sx, Math.round((rect.x1 - rect.x0) * w.width)));
+    const sh = Math.max(1, Math.min(w.height - sy, Math.round((rect.y1 - rect.y0) * w.height)));
+    setCrop(null);
+    setStatus({ kind: "idsending" });
+    try {
+      const canvas = document.createElement("canvas");
+      let blob: Blob | null = null;
+      for (const [max, q] of [
+        [1600, 0.82],
+        [1280, 0.72],
+        [1024, 0.6],
+      ]) {
+        const k = Math.min(1, max / Math.max(sw, sh));
+        canvas.width = Math.max(1, Math.round(sw * k));
+        canvas.height = Math.max(1, Math.round(sh * k));
+        const g = canvas.getContext("2d");
+        if (!g) throw new Error("canvas");
+        g.drawImage(w, sx, sy, sw, sh, 0, 0, canvas.width, canvas.height);
+        blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", q));
+        if (blob && blob.size <= 700_000) break;
       }
-    },
-    [code]
-  );
+      canvas.width = 1;
+      canvas.height = 1;
+      if (!blob || blob.size > 880_000) throw new Error("size");
+      const res = await fetch(`/api/aimg/${code}?side=${side}`, {
+        method: "POST",
+        headers: { "Content-Type": "image/jpeg" },
+        body: blob,
+        cache: "no-store",
+      });
+      if (!res.ok) throw new Error(String(res.status));
+      setIdSent((p) => ({ ...p, [side]: true }));
+      setStatus({ kind: "idsent", side });
+      if (navigator.vibrate) navigator.vibrate(120);
+      await new Promise((r) => setTimeout(r, 4000));
+      // back to the scan message, unless another photo was sent meanwhile
+      if (idSeqRef.current === seq) {
+        setStatus((s) => (s.kind === "idsent" ? (trackRef.current ? { kind: "scanning" } : { kind: "nocamera" }) : s));
+      }
+    } catch {
+      setStatus({ kind: "error", msg: "Photo bhej nahi paaya. Internet dekh kar dobara photo lein." });
+    } finally {
+      dropWork();
+    }
+  }, [code, crop, rect, dropWork]);
 
   // The "sent" ticks belong to one guest: clear them after two minutes (the server has
   // dropped an uncollected photo by then anyway).
@@ -1075,7 +1209,8 @@ export default function AadhaarScanPage() {
         </div>
         <div style={{ fontSize: 12, lineHeight: 1.45, opacity: 0.75, textAlign: "center" }}>
           Computer par guest box me F4 (ID Photo) dabayein, phir yahan card ke aage aur peeche ka photo lein.
-          Agle guest ke liye wahi dobara.
+          Photo ke baad peele frame ke kone khinch kar sirf card rakhein, phir bhejein. Agle guest ke liye wahi
+          dobara.
         </div>
       </div>
       <input ref={idRef} type="file" accept="image/*" capture="environment" onChange={(e) => void onIdPhoto(e)} style={{ display: "none" }} />
@@ -1092,6 +1227,115 @@ export default function AadhaarScanPage() {
       {(info.cam || info.engine) && (
         <div style={{ fontSize: 11, opacity: 0.45, textAlign: "center" }}>
           {[info.cam, info.lens, info.engine, info.photo].filter(Boolean).join(" · ")}
+        </div>
+      )}
+
+      {/* ID photo: adjust step - drag the frame so that only the card is sent */}
+      {crop && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label="ID photo adjust"
+          style={{
+            position: "fixed",
+            inset: 0,
+            zIndex: 50,
+            background: "#0b0f19",
+            overflowY: "auto",
+            display: "flex",
+            flexDirection: "column",
+            alignItems: "center",
+            gap: 12,
+            padding: "14px 12px 20px",
+            boxSizing: "border-box",
+          }}
+        >
+          <div style={{ fontSize: 18, fontWeight: 700 }}>{crop.side === "f" ? "Front" : "Back"} photo &mdash; sirf card rakhein</div>
+          <div style={{ fontSize: 14, lineHeight: 1.4, opacity: 0.85, textAlign: "center", maxWidth: 520 }}>
+            Peele frame ke kone ungli se khinch kar card ke kinaron tak laayein. Frame ko beech se pakad kar khiska
+            bhi sakte hain.
+          </div>
+          <div
+            ref={cropBoxRef}
+            onPointerMove={cropMove}
+            onPointerUp={cropUp}
+            onPointerCancel={cropUp}
+            style={{
+              position: "relative",
+              display: "inline-block",
+              lineHeight: 0,
+              overflow: "hidden",
+              touchAction: "none",
+              userSelect: "none",
+              WebkitUserSelect: "none",
+              borderRadius: 6,
+              maxWidth: "100%",
+            }}
+          >
+            <canvas ref={prevRef} style={{ display: "block", maxWidth: "100%", maxHeight: "56vh", width: "auto", height: "auto" }} />
+            <div
+              onPointerDown={cropDown("move")}
+              style={{
+                position: "absolute",
+                left: `${rect.x0 * 100}%`,
+                top: `${rect.y0 * 100}%`,
+                width: `${(rect.x1 - rect.x0) * 100}%`,
+                height: `${(rect.y1 - rect.y0) * 100}%`,
+                boxSizing: "border-box",
+                border: "2px solid #facc15",
+                boxShadow: "0 0 0 4000px rgba(0,0,0,0.6)",
+                cursor: "move",
+              }}
+            >
+              {(["tl", "tr", "bl", "br"] as const).map((m) => (
+                <div
+                  key={m}
+                  role="button"
+                  aria-label={`Frame ka ${m[0] === "t" ? "upar" : "neeche"} ${m[1] === "l" ? "baayan" : "daayan"} kona`}
+                  onPointerDown={cropDown(m)}
+                  style={{
+                    position: "absolute",
+                    width: 46,
+                    height: 46,
+                    boxSizing: "border-box",
+                    ...(m[0] === "t" ? { top: -2, borderTop: "6px solid #facc15" } : { bottom: -2, borderBottom: "6px solid #facc15" }),
+                    ...(m[1] === "l" ? { left: -2, borderLeft: "6px solid #facc15" } : { right: -2, borderRight: "6px solid #facc15" }),
+                  }}
+                />
+              ))}
+            </div>
+          </div>
+          <div style={{ width: "100%", maxWidth: 520, display: "flex", gap: 10 }}>
+            <button type="button" style={btn} onClick={rotateCrop}>
+              Ghumayein &#8635;
+            </button>
+            <button type="button" style={btn} onClick={() => setRect(CROP_FULL)}>
+              Poora photo
+            </button>
+          </div>
+          <button
+            type="button"
+            style={{ ...btn, flex: "none", width: "100%", maxWidth: 520, background: "#15803d", padding: "16px 10px", fontSize: 18 }}
+            onClick={() => void sendCrop()}
+          >
+            {crop.side === "f" ? "Front" : "Back"} photo bhejein
+          </button>
+          <div style={{ width: "100%", maxWidth: 520, display: "flex", gap: 10 }}>
+            <button
+              type="button"
+              style={btn}
+              onClick={() => {
+                const side = crop.side;
+                closeCrop();
+                takeIdPhoto(side);
+              }}
+            >
+              Dobara photo lein
+            </button>
+            <button type="button" style={{ ...btn, background: "#7f1d1d" }} onClick={closeCrop}>
+              Cancel
+            </button>
+          </div>
         </div>
       )}
     </main>
