@@ -50,6 +50,16 @@ const nextConfig: NextConfig = {
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
+      // Guest self check-in (/g/<code>, lobby QR): the form can scan the guest's own Aadhaar QR,
+      // so it needs the camera too. No cache, no index.
+      {
+        source: "/g/:path*",
+        headers: [
+          { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(), payment=()" },
+          { key: "Cache-Control", value: "no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+        ],
+      },
       // UPI payment request page: the request is in the "#" part of the link (never sent to us).
       // Keep it out of search engines and do not hand the address to other sites.
       // Owner phone app: the hotel's key may arrive in the "#" part of the link (never sent to us).

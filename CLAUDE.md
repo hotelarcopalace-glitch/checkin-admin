@@ -143,6 +143,8 @@ push · secure`) under the button for exactly this.
 | `GET /api/ascan/<code>` | pairing code | checkin.exe polls; returns the QR text once (`200 text/plain`) or `204` |
 | `POST /api/aimg/<code>?side=f\|b` | pairing code | phone page posts one JPEG of the guest's ID card, front or back (see "Aadhaar QR relay") |
 | `GET /api/aimg/<code>` | pairing code | checkin.exe polls; returns one photo once (`200`, `Content-Type: image/jpeg; side=f\|b`) or `204` |
+| `POST /api/gci/<code>` | public hotel code | a guest's phone (`/g/<code>`) or a rooming-list upload (`/g/<code>/list`) posts guest details (see "Guest self check-in") |
+| `GET /api/gci/<code>` | `X-Guest-Key` (the hotel's secret key) | checkin.exe fetches the waiting parties; `X-Ack: id,id` deletes the ones it has saved |
 
 `SMSInsert` is also served at `/api/sms/insert` and `/newadmin/api/sms/SMSInsert`;
 all three share `lib/sms-insert.ts`. It mirrors the contract of the owner's existing
@@ -228,6 +230,33 @@ checkin.exe's check-in screen (F8 there). Pieces:
 
 Verified: the photo path with photos of two real cards (old XML QR), end to end through the relay.
 Not verified yet: the live camera on a real phone, the newer all-digits "secure QR", and iPhone/Safari.
+
+## Guest self check-in (added 11 Dec 2026)
+
+For big hotels: guests type their own details instead of the reception.
+
+- `app/g/[code]/page.tsx` + `components/GuestSelfForm.tsx` — the form behind the hotel's lobby QR
+  (`https://checkin.co.in/g/<code>?h=<hotel name>`). Up to 12 guests per party; each guest can scan
+  their own Aadhaar QR to fill the form (`components/AadhaarQrScanner.tsx`, `lib/qr-decode-client.ts`,
+  `lib/aadhaar-parse.ts` = a port of checkin.exe's `AADHARPARSE`). English letters only: checkin.exe
+  is a text-mode program, and the server refuses anything that is not printable ASCII.
+- `app/g/[code]/list/page.tsx` + `components/GuestListUpload.tsx` — a group rooming list from Excel
+  (`.xlsx` read by `lib/xlsx-lite.ts`, no npm dependency), `.csv` or rows pasted from Excel;
+  `lib/rooming-list.ts` maps headings and cleans values. Sent 50 guests per request.
+- `app/g/[code]/qr/page.tsx` + `components/GuestQrStandee.tsx` — the printable A4 QR for the lobby.
+- `app/api/gci/[code]/route.ts` + `lib/guest-relay.ts` — the relay. Same rule as the Aadhaar relay:
+  **memory only** (3 hours at most), never the database, disk or a log; a party is deleted when
+  checkin.exe confirms it has saved it (`X-Ack`). A deploy or restart drops what is waiting.
+- Two codes, no hotel registry: checkin.exe makes a secret 24-character key (kept in the hotel's
+  data folder) and the public 12-character code is derived from it (`codeFromKey`, SHA-256; the same
+  in `GSTSELF.PRG`, `GSLCODE`). The code is printed in the lobby, so posting needs no key but is rate
+  limited and validated field by field; reading needs the key.
+- `next.config.ts` gives `/g/*` the camera permission, `no-store` and `noindex`.
+- On the hotel PC (`D:\CHECKIN\GSTSELF.PRG`): check-in screen > F8 (Guest IDs) > F6 shows the waiting
+  guests; the chosen ones go into that registration's guest list.
+
+Not verified yet: the live camera on a real phone, a real Aadhaar card through this form,
+iPhone/Safari, and an `.xlsx` saved by real Excel (tested with a hand-built file).
 
 ## UPI payment request page `/pay` (added 27 Nov 2026)
 
