@@ -89,10 +89,12 @@ export type KotOrderIn = {
   settle: boolean;
   pm: string; // settle: payment mode kind as the hotel listed it in state.pay ("1" cash, "3" card, "6" bank transfer, "7" e-wallet),
   // or "5" = Room Credit, which is not in state.pay: the bill goes to the account of the occupied room in croom,
-  // or "4" = B.T.C. (bill to company): pc is the account's code from state.btc
+  // or "4" = B.T.C. (bill to company): pc is the account's code from state.btc;
+  // "2" = Cheque / DD (in state.pay when the hotel program takes it from a phone): its number goes in chq
   pc: string; // settle: the mode's code from state.pay ("" = none)
   txn: string; // settle: transaction id (up to 16)
   rrn: string; // settle: RRN no. (up to 12)
+  chq: string; // settle by Cheque / DD (pm "2"): the cheque's / draft's number (up to 16); "" otherwise
   amt: string; // settle: the amount due the phone showed; the hotel refuses if it is no longer that
   recv: string; // settle: the amount taken now when it is less than the amount due (a part payment); "" = all of it
   croom: string; // settle by Room Credit (pm "5"): the occupied room whose account takes the bill; "" otherwise
@@ -187,11 +189,11 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
-  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", amt: "", recv: "", croom: "" };
+  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "" };
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
-    if (!pm || !/^[134567]$/.test(pm)) return "Choose the payment mode";
+    if (!pm || !/^[1-7]$/.test(pm)) return "Choose the payment mode";
     const pc = clean(r.pc, 4);
     if (pc === null || (pc !== "" && !/^[0-9A-Fa-f]{4}$/.test(pc))) return "Bad payment mode";
     // Room Credit: the room whose account takes the bill, and nothing else of a payment mode
@@ -199,7 +201,11 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     if (croom === null || (croom !== "" && !KOT_ROOM_RE.test(croom))) return "Bad room number";
     if (pm === "5" ? !croom || pc !== "" : croom !== "") return pm === "5" ? "Choose the room for Room Credit" : "Bad payment mode";
     if (pm === "4" && pc === "") return "Choose the account for B.T.C.";
-    const noRef = pm === "1" || pm === "4" || pm === "5";
+    // Cheque / DD: its number, and nothing else of a payment mode
+    const chq = cleanText(r.chq, 16);
+    if (chq === null) return "The Cheque / DD number is too long or has letters other than English";
+    if (pm === "2" && (chq === "" || pc !== "")) return chq === "" ? "Type the Cheque / DD number" : "Bad payment mode";
+    const noRef = pm === "1" || pm === "2" || pm === "4" || pm === "5";
     const txn = cleanText(r.txn, 16);
     const rrn = cleanText(r.rrn, 12);
     if (txn === null || rrn === null) return "The Transaction ID / RRN No. is too long or has letters other than English";
@@ -216,7 +222,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     }
     return {
       cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "",
-      settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, amt, recv, croom: croom.toUpperCase(),
+      settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, chq: pm === "2" ? chq : "", amt, recv, croom: croom.toUpperCase(),
     };
   }
   if (bill) {
@@ -250,7 +256,7 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
   ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled, amount]
   ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
   ["btc", 1500, 2], // [account code, name]: the accounts a phone may bill a table's bill to (B.T.C.)
-  ["pay", 80, 3], // [kind "1" cash / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
+  ["pay", 80, 3], // [kind "1" cash / "2" cheque or DD / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
 ];
 
 type StateSets = {
@@ -469,7 +475,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
       outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
-      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, amt: o.amt, recv: o.recv, croom: o.croom,
+      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom,
     });
   }
   return { needState: h.state === null, orders };

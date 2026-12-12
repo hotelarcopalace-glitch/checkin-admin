@@ -79,7 +79,7 @@ type Rec = {
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
 function payLabel(p: Pay): string {
-  return p.k === "3" ? `Card ${p.n}` : p.k === "7" ? `e-Wallet ${p.n}` : p.n;
+  return p.k === "3" ? `Card ${p.n}` : p.k === "7" ? `e-Wallet ${p.n}` : p.k === "2" ? "Cheque / DD" : p.n;
 }
 
 /** "Room 101" or "Table 5" of a sent order. */
@@ -145,7 +145,7 @@ function toMenu(raw: unknown): Menu {
       .filter((x) => x.o && x.no),
     pay: rowsOf(s.pay)
       .map((e) => ({ k: str(e[0]), c: str(e[1]).toUpperCase(), n: str(e[2]) }))
-      .filter((x) => /^[1367]$/.test(x.k) && x.n),
+      .filter((x) => /^[12367]$/.test(x.k) && x.n),
     btc: rowsOf(s.btc)
       .map((e) => ({ c: str(e[0]).toUpperCase(), n: str(e[1]) }))
       .filter((x) => /^[0-9A-F]{4}$/.test(x.c) && x.n),
@@ -217,6 +217,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [payKey, setPayKey] = useState("");
   const [txn, setTxn] = useState("");
   const [rrn, setRrn] = useState("");
+  const [chq, setChq] = useState(""); // Cheque / DD (pay kind "2"): its number
   // the amount the hotel said is really due on a table's bill, when it refused a settlement for another amount
   const [dueFix, setDueFix] = useState<{ o: string; no: string; amt: number } | null>(null);
   // a part payment: the cashier's "Amount Received" smaller than the amount due
@@ -499,6 +500,8 @@ export default function KotStaffApp({ code }: { code: string }) {
   const canSettle = stlOn && tblRec?.st === 2;
   const payRec = pays.find((p) => p.k + p.c === payKey);
   const txnMust = !!curOutletRec?.f.includes("X");
+  const isChq = payRec?.k === "2";
+  const chqBad = isChq && chq.trim() === "";
   // the amount to take: what the table shows, or what the hotel said is really due when it refused a settlement
   const due = dueFix && dueFix.o === curOutlet && dueFix.no === table ? dueFix.amt : (tblRec?.amt ?? 0);
   // a part payment only where the hotel's own Settlement screen takes one
@@ -517,10 +520,12 @@ export default function KotStaffApp({ code }: { code: string }) {
   const btcRec = isBtc ? menu?.btc.find((a) => a.c === btcCode) : undefined;
   const stlReady =
     canSettle && due > 0 && !partBad &&
-    (isRc ? !!rcRec : isBtc ? !!btcRec : !!payRec && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== "")));
+    (isRc ? !!rcRec : isBtc ? !!btcRec : !!payRec && (isChq ? !chqBad : payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== "")));
   // what stays with the cashier, for the notes under the payment modes
-  const counterList = ["Discount / allowance", "cheque", ...(btcOk ? [] : ["credit to a company (B.T.C.)"]), ...(rcOk ? [] : ["credit to a room"])];
-  const counterTxt = `${counterList.slice(0, -1).join(", ")} or ${counterList[counterList.length - 1]}`;
+  const counterList = ["Discount / allowance", ...(pays.some((p) => p.k === "2") ? [] : ["cheque"]), ...(btcOk ? [] : ["credit to a company (B.T.C.)"]), ...(rcOk ? [] : ["credit to a room"])];
+  const orList = (a: string[]) => (a.length > 1 ? `${a.slice(0, -1).join(", ")} or ${a[a.length - 1]}` : a[0]);
+  const counterTxt = orList(counterList);
+  const counterTxtPart = orList(["Part payment", ...counterList.map((x) => x.charAt(0).toLowerCase() + x.slice(1))]);
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -632,11 +637,12 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   const sendSettle = () => {
     if (!me || !stlReady || (isRc ? !rcRec : isBtc ? !btcRec : !payRec)) return;
-    const cash = isRc || isBtc || payRec?.k === "1"; // no Transaction ID / RRN
-    const label = isRc ? `Room Credit ${rcRec!.no}` : isBtc ? `B.T.C. ${btcRec!.n}` : payLabel(payRec!);
+    const cash = isRc || isBtc || isChq || payRec?.k === "1"; // no Transaction ID / RRN
+    const chqNo = !isRc && !isBtc && isChq ? asciiText(chq, 16).trim() : "";
+    const label = isRc ? `Room Credit ${rcRec!.no}` : isBtc ? `B.T.C. ${btcRec!.n}` : chqNo ? `Cheque / DD ${chqNo}` : payLabel(payRec!);
     const base = {
       outlet: curOutlet, table, settle: true, pm: isRc ? "5" : isBtc ? "4" : payRec!.k, pc: isRc ? "" : isBtc ? btcRec!.c : payRec!.c,
-      txn: cash ? "" : asciiText(txn, 16).trim(), rrn: cash ? "" : asciiText(rrn, 12).trim(), amt: due.toFixed(2),
+      txn: cash ? "" : asciiText(txn, 16).trim(), rrn: cash ? "" : asciiText(rrn, 12).trim(), chq: chqNo, amt: due.toFixed(2),
       recv: isPart ? partN.toFixed(2) : "", croom: isRc ? rcRec!.no : "",
       waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
     };
@@ -660,6 +666,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     setPayKey("");
     setTxn("");
     setRrn("");
+    setChq("");
     setPartOn(false);
     setPart("");
     setCrRoom("");
@@ -973,6 +980,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                         setPayKey("");
                         setTxn("");
                         setRrn("");
+                        setChq("");
                         setPartOn(false);
                         setPart("");
                         setCrRoom("");
@@ -1501,10 +1509,10 @@ export default function KotStaffApp({ code }: { code: string }) {
                       >
                         {p.k !== "1" && (
                           <span className={`block text-[11px] font-medium ${on ? "text-white/80" : "text-[#8a7f6b]"}`}>
-                            {p.k === "3" ? "Card" : p.k === "7" ? "e-Wallet" : "Bank"}
+                            {p.k === "3" ? "Card" : p.k === "7" ? "e-Wallet" : p.k === "2" ? "With its number" : "Bank"}
                           </span>
                         )}
-                        <span className="block break-words text-[16px] font-bold leading-tight">{p.n}</span>
+                        <span className="block break-words text-[16px] font-bold leading-tight">{p.k === "2" ? "Cheque / DD" : p.n}</span>
                       </button>
                     );
                   })}
@@ -1646,7 +1654,22 @@ export default function KotStaffApp({ code }: { code: string }) {
                   </div>
                 )}
 
-                {!isRc && !isBtc && payRec && payRec.k !== "1" && (
+                {!isRc && !isBtc && isChq && (
+                  <label className="mt-3 block">
+                    <span className="text-[13px] font-medium text-[#5f5544]">Cheque / DD No. (compulsory)</span>
+                    <input
+                      value={chq}
+                      onChange={(e) => setChq(asciiText(e.target.value, 16))}
+                      maxLength={16}
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      aria-label="Cheque or DD number"
+                      className={INPUT}
+                    />
+                  </label>
+                )}
+
+                {!isRc && !isBtc && payRec && payRec.k !== "1" && !isChq && (
                   <div className="mt-3 grid grid-cols-1 gap-2">
                     <label className="block">
                       <span className="text-[13px] font-medium text-[#5f5544]">Transaction ID {txnMust ? "(compulsory)" : "(if any)"}</span>
@@ -1685,7 +1708,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               ) : (
                 <>
                   <li>The full amount, in one payment mode. The receipt is saved on the hotel computer and the table becomes free.</li>
-                  <li>Part payment, {counterTxt.charAt(0).toLowerCase() + counterTxt.slice(1)}: only at the counter.</li>
+                  <li>{counterTxtPart}: only at the counter.</li>
                 </>
               )}
             </ul>
@@ -1701,6 +1724,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                   ? "Choose the room"
                   : isBtc && !btcRec
                     ? "Choose the account"
+                    : !isRc && !isBtc && chqBad
+                    ? "Type the cheque / DD number"
                     : partBad
                     ? "Type the amount received"
                     : isRc
