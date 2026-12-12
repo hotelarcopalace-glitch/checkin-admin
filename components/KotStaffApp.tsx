@@ -64,7 +64,8 @@ type OrderBody = {
   rrn?: string;
   amt?: string; // settle: the amount due as this phone showed it
   recv?: string; // settle: the amount taken now, when it is a part payment ("" = all of it)
-  croom?: string; // settle by Room Credit (pm "5"): the room whose account takes the bill
+  croom?: string; // settle by Room Credit (pm "5"): the room whose account takes the bill; a table's complimentary KOT: the room it is for
+  compl?: boolean; // a KOT: true = complimentary (not billed)
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
@@ -81,6 +82,7 @@ type Rec = {
   bill?: boolean; amt?: string; body?: OrderBody;
   stl?: boolean; pmn?: string; // a settlement, and the payment mode's name
   bal?: string; // a part payment: what stays due on the bill after it
+  cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
@@ -239,6 +241,10 @@ export default function KotStaffApp({ code }: { code: string }) {
   // Room Credit (payKey "5"): the occupied room whose account takes the bill
   const [crRoom, setCrRoom] = useState("");
   const [crQ, setCrQ] = useState("");
+  // a complimentary KOT: asked for on Review; a table's needs the occupied room it is for
+  const [cmpOn, setCmpOn] = useState(false);
+  const [cmpRoom, setCmpRoom] = useState("");
+  const [cmpQ, setCmpQ] = useState("");
   // B.T.C. (payKey "4"): the account the bill is billed to
   const [btcCode, setBtcCode] = useState("");
   const [btcQ, setBtcQ] = useState("");
@@ -436,6 +442,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
           n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
           stl: body.settle || undefined, pmn: old?.pmn,
+          cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -504,6 +511,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   const target = tblMode ? (tblRec && tblRec.st !== 2 ? tblRec : undefined) : roomRec;
   const whereNow = tblMode ? `Table ${table}` : `Room ${room}`;
   const askPax = tblMode && !!curOutletRec?.f.includes("P");
+  // a complimentary KOT only where the hotel lets a phone make one; a table's is for an occupied room
+  const cmpOk = !!curOutletRec?.f.includes("M") && (!tblMode || (menu?.rooms.length ?? 0) > 0);
+  const cmpRec = cmpOn && cmpOk && tblMode ? menu?.rooms.find((r) => r.no === cmpRoom) : undefined;
+  const isCmp = cmpOn && cmpOk && (!tblMode || !!cmpRec);
+  const cmpBad = cmpOn && cmpOk && !isCmp;
   const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
   // the hotel lets a phone make this table's bill, and the table has KOTs on it
   const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
@@ -570,6 +582,13 @@ export default function KotStaffApp({ code }: { code: string }) {
     }
   }, [active]);
 
+  // another room, table or outlet: "complimentary" is asked for again, never carried over
+  useEffect(() => {
+    setCmpOn(false);
+    setCmpRoom("");
+    setCmpQ("");
+  }, [room, table, curOutlet]);
+
   const go = useCallback((v: View) => {
     setView(v);
     window.scrollTo(0, 0);
@@ -616,7 +635,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const send = () => {
-    if (!me || !target || lines.length === 0) return;
+    if (!me || !target || lines.length === 0 || cmpBad) return;
     if (needPax && !pax) {
       setNotice("Enter the number of persons at the table.");
       return;
@@ -637,6 +656,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       by: asciiText(me.n, 20).trim(),
       items: lines.map((l) => ({ c: l.it.c, q: l.q, m: l.m.trim() })),
       note: note.trim(),
+      ...(isCmp ? { compl: true, ...(tblMode && cmpRec ? { croom: cmpRec.no } : {}) } : {}),
     };
     // the same order pressed again (after a network error) keeps its id, so it cannot print twice
     const sig = JSON.stringify(base);
@@ -1396,14 +1416,98 @@ export default function KotStaffApp({ code }: { code: string }) {
               className={`${INPUT} mt-1`}
             />
 
+            {cmpOk && !cmpOn && (
+              <div className="mt-4 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCmpOn(true);
+                    setCmpRoom("");
+                    setCmpQ("");
+                  }}
+                  className="text-[14.5px] font-semibold text-[#8a5a0a] underline underline-offset-4"
+                >
+                  Make this a complimentary KOT
+                </button>
+              </div>
+            )}
+            {cmpOk && cmpOn && menu && (
+              <section className="mt-4 rounded-2xl bg-[#fff6e3] p-4 ring-1 ring-[#e9c46a]">
+                <div className="text-[17px] font-bold text-[#7a5410]">Complimentary KOT</div>
+                <p className="mt-0.5 text-[13.5px] text-[#7a5410]">These items will not be billed. Make one only when the manager has allowed it.</p>
+                {tblMode ? (
+                  <>
+                    <div className="mt-3 text-[13px] font-medium text-[#5f5544]">For the guest of which room? (compulsory)</div>
+                    {cmpRec && (
+                      <div className="mt-2 rounded-xl bg-[#e9f6ed] px-3 py-2.5">
+                        <div className="text-[20px] font-bold leading-tight">Room {cmpRec.no}</div>
+                        <div className="break-words text-[14px] text-[#1d6b3a]">{cmpRec.name || "-"}</div>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={cmpQ}
+                      onChange={(e) => setCmpQ(asciiText(e.target.value, 20))}
+                      placeholder="Room number or guest name"
+                      aria-label="Search room for the complimentary KOT"
+                      autoComplete="off"
+                      className={`${INPUT} mt-2`}
+                    />
+                    {(() => {
+                      const q = cmpQ.trim().toLowerCase();
+                      const list = q ? menu.rooms.filter((r) => r.no.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) : menu.rooms;
+                      if (list.length === 0) return <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No occupied room like &quot;{cmpQ}&quot;.</p>;
+                      return (
+                        <div className="mt-2 grid max-h-[300px] grid-cols-3 gap-2 overflow-y-auto pb-1">
+                          {list.slice(0, MAX_ROOM_TILES).map((r) => (
+                            <button
+                              key={r.no}
+                              type="button"
+                              aria-pressed={cmpRoom === r.no}
+                              onClick={() => {
+                                setCmpRoom(r.no);
+                                setNotice("");
+                              }}
+                              className={`min-w-0 rounded-xl px-2 py-2 text-left shadow-sm ring-1 ${
+                                cmpRoom === r.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                              }`}
+                            >
+                              <div className="text-[21px] font-bold leading-none">{r.no}</div>
+                              <div className={`mt-1 line-clamp-2 min-h-[28px] break-words text-[11.5px] leading-[14px] ${cmpRoom === r.no ? "text-white/85" : "text-[#5f5544]"}`}>
+                                {r.name || "-"}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </>
+                ) : (
+                  <p className="mt-2 text-[15px] font-semibold text-[#1d6b3a]">For {whereNow}.</p>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setCmpOn(false);
+                    setCmpRoom("");
+                    setCmpQ("");
+                  }}
+                  className="mt-3 text-[13.5px] font-medium text-[#5f5544] underline underline-offset-4"
+                >
+                  Not complimentary
+                </button>
+              </section>
+            )}
+
             {!online && (
               <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
                 Hotel computer is offline — the order will not print now
               </div>
             )}
 
-            <button type="button" disabled={!target || lines.length === 0} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              Send KOT
+            <button type="button" disabled={!target || lines.length === 0 || cmpBad} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {cmpBad ? "Choose the room" : isCmp ? `Send complimentary KOT${cmpRec ? ` — Room ${cmpRec.no}` : ""}` : "Send KOT"}
             </button>
             <button type="button" onClick={() => go("items")} className={`${BTN_PLAIN} mt-3`}>
               Back
@@ -1886,9 +1990,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">
-                  {active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `KOT No. ${active.kot || "-"} saved`}
+                  {active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : ""}KOT No. ${active.kot || "-"} saved`}
                 </h2>
                 <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
+                {active.cmp && !active.bill && !active.stl && (
+                  <p className="mt-1 text-[16px] font-medium">{active.cmp === "yes" ? "Not billed" : `Not billed · for ${active.cmp}`}</p>
+                )}
                 {active.stl && (
                   <p className="mt-1 text-[16px] font-medium">
                     Receipt No. {active.kot || "-"}
@@ -2007,7 +2114,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                             ? `${r.bal ? "Part payment" : "Settlement"}${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
                             : r.bill
                               ? `Bill${r.pmn ? " · " + r.pmn : ""}${r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
-                              : `${r.n} ${r.n === 1 ? "item" : "items"}`}
+                              : `${r.cmp ? "Complimentary" + (r.cmp === "yes" ? "" : " for " + r.cmp) + " · " : ""}${r.n} ${r.n === 1 ? "item" : "items"}`}
                         </span>
                       </span>
                       <span
