@@ -29,7 +29,8 @@ type Item = { o: string; c: string; n: string; r: number; g: string; s: string }
 type Room = { no: string; name: string; pax: string };
 /**
  * f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone,
- * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement, A a settlement may be a part payment.
+ * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement, A a settlement may be a part payment,
+ * C a settlement may be Room Credit (the bill goes to an occupied room's account).
  */
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
@@ -54,6 +55,7 @@ type OrderBody = {
   rrn?: string;
   amt?: string; // settle: the amount due as this phone showed it
   recv?: string; // settle: the amount taken now, when it is a part payment ("" = all of it)
+  croom?: string; // settle by Room Credit (pm "5"): the room whose account takes the bill
   waiter: string;
   by: string;
   items: { c: string; q: number; m: string }[];
@@ -211,6 +213,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   // a part payment: the cashier's "Amount Received" smaller than the amount due
   const [partOn, setPartOn] = useState(false);
   const [part, setPart] = useState("");
+  // Room Credit (payKey "5"): the occupied room whose account takes the bill
+  const [crRoom, setCrRoom] = useState("");
+  const [crQ, setCrQ] = useState("");
   const [outlet, setOutlet] = useState("");
   const [cart, setCart] = useState<Record<string, Line>>({}); // item code -> line, for the outlet in use
   const [note, setNote] = useState("");
@@ -490,8 +495,13 @@ export default function KotStaffApp({ code }: { code: string }) {
   const isPart = Number.isFinite(partN) && partN > 0 && partN < due - 0.004;
   const partBad = partOn && partOk && !isPart && !(Number.isFinite(partN) && Math.abs(partN - due) < 0.005);
   const payNow = isPart ? partN : due;
+  // Room Credit only where the hotel's own Settlement screen gives it without a verification code
+  const rcOk = canSettle && !!curOutletRec?.f.includes("C") && (menu?.rooms.length ?? 0) > 0;
+  const isRc = rcOk && payKey === "5";
+  const rcRec = isRc ? menu?.rooms.find((r) => r.no === crRoom) : undefined;
   const stlReady =
-    canSettle && !!payRec && due > 0 && !partBad && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== ""));
+    canSettle && due > 0 && !partBad &&
+    (isRc ? !!rcRec : !!payRec && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== "")));
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -602,11 +612,13 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const sendSettle = () => {
-    if (!me || !stlReady || !payRec) return;
-    const cash = payRec.k === "1";
+    if (!me || !stlReady || (isRc ? !rcRec : !payRec)) return;
+    const cash = isRc || payRec?.k === "1"; // no Transaction ID / RRN
+    const label = isRc ? `Room Credit ${rcRec!.no}` : payLabel(payRec!);
     const base = {
-      outlet: curOutlet, table, settle: true, pm: payRec.k, pc: payRec.c, txn: cash ? "" : asciiText(txn, 16).trim(),
-      rrn: cash ? "" : asciiText(rrn, 12).trim(), amt: due.toFixed(2), recv: isPart ? partN.toFixed(2) : "",
+      outlet: curOutlet, table, settle: true, pm: isRc ? "5" : payRec!.k, pc: isRc ? "" : payRec!.c,
+      txn: cash ? "" : asciiText(txn, 16).trim(), rrn: cash ? "" : asciiText(rrn, 12).trim(), amt: due.toFixed(2),
+      recv: isPart ? partN.toFixed(2) : "", croom: isRc ? rcRec!.no : "",
       waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
     };
     // pressed again after a network error: the same id, so the hotel cannot take one payment twice
@@ -618,7 +630,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     go("sent");
     void post({ cid, ...base });
     const bal = isPart ? (due - partN).toFixed(2) : undefined;
-    setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: payLabel(payRec), bal } : r)));
+    setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: label, bal } : r)));
   };
 
   /** A fresh Settle view for a table of the outlet in use; amt = what is known to be due on its bill (after a part payment). */
@@ -631,6 +643,8 @@ export default function KotStaffApp({ code }: { code: string }) {
     setRrn("");
     setPartOn(false);
     setPart("");
+    setCrRoom("");
+    setCrQ("");
     setDueFix(amt > 0 ? { o: curOutlet, no: tbl, amt } : null);
     setNotice("");
     go("settle");
@@ -940,6 +954,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                         setRrn("");
                         setPartOn(false);
                         setPart("");
+                        setCrRoom("");
+                        setCrQ("");
                         setDueFix(null);
                         go("settle");
                         return;
@@ -1469,9 +1485,75 @@ export default function KotStaffApp({ code }: { code: string }) {
                       </button>
                     );
                   })}
+                  {rcOk && (
+                    <button
+                      type="button"
+                      aria-pressed={isRc}
+                      onClick={() => {
+                        setPayKey("5");
+                        setNotice("");
+                      }}
+                      className={`min-w-0 rounded-xl px-2 py-3 text-center shadow-sm ring-1 ${
+                        isRc ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                      }`}
+                    >
+                      <span className={`block text-[11px] font-medium ${isRc ? "text-white/80" : "text-[#8a7f6b]"}`}>To a room</span>
+                      <span className="block break-words text-[16px] font-bold leading-tight">Room Credit</span>
+                    </button>
+                  )}
                 </div>
 
-                {payRec && payRec.k !== "1" && (
+                {isRc && menu && (
+                  <div className="mt-3">
+                    <h3 className="text-[15px] font-semibold">Post the bill to which room?</h3>
+                    {rcRec && (
+                      <div className="mt-2 rounded-xl bg-[#e9f6ed] px-3 py-2.5">
+                        <div className="text-[20px] font-bold leading-tight">Room {rcRec.no}</div>
+                        <div className="break-words text-[14px] text-[#1d6b3a]">{rcRec.name || "-"}</div>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      inputMode="numeric"
+                      value={crQ}
+                      onChange={(e) => setCrQ(asciiText(e.target.value, 20))}
+                      placeholder="Room number or guest name"
+                      aria-label="Search room for Room Credit"
+                      autoComplete="off"
+                      className={`${INPUT} mt-2`}
+                    />
+                    {(() => {
+                      const q = crQ.trim().toLowerCase();
+                      const list = q ? menu.rooms.filter((r) => r.no.toLowerCase().includes(q) || r.name.toLowerCase().includes(q)) : menu.rooms;
+                      if (list.length === 0) return <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No occupied room like &quot;{crQ}&quot;.</p>;
+                      return (
+                        <div className="mt-2 grid max-h-[300px] grid-cols-3 gap-2 overflow-y-auto pb-1">
+                          {list.slice(0, MAX_ROOM_TILES).map((r) => (
+                            <button
+                              key={r.no}
+                              type="button"
+                              aria-pressed={crRoom === r.no}
+                              onClick={() => {
+                                setCrRoom(r.no);
+                                setNotice("");
+                              }}
+                              className={`min-w-0 rounded-xl px-2 py-2 text-left shadow-sm ring-1 ${
+                                crRoom === r.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                              }`}
+                            >
+                              <div className="text-[21px] font-bold leading-none">{r.no}</div>
+                              <div className={`mt-1 line-clamp-2 min-h-[28px] break-words text-[11.5px] leading-[14px] ${crRoom === r.no ? "text-white/85" : "text-[#5f5544]"}`}>
+                                {r.name || "-"}
+                              </div>
+                            </button>
+                          ))}
+                        </div>
+                      );
+                    })()}
+                  </div>
+                )}
+
+                {!isRc && payRec && payRec.k !== "1" && (
                   <div className="mt-3 grid grid-cols-1 gap-2">
                     <label className="block">
                       <span className="text-[13px] font-medium text-[#5f5544]">Transaction ID {txnMust ? "(compulsory)" : "(if any)"}</span>
@@ -1505,12 +1587,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <>
                   <li>One payment mode at a time. The receipt is saved on the hotel computer; the table becomes free when the whole bill is paid.</li>
                   <li>A part payment leaves the bill open: take the balance later, here (in any mode) or at the counter.</li>
-                  <li>Discount / allowance, cheque, credit to a company (B.T.C.) or to a room: only at the counter.</li>
+                  <li>Discount / allowance, cheque{rcOk ? " or" : ","} credit to a company (B.T.C.){rcOk ? "" : " or to a room"}: only at the counter.</li>
                 </>
               ) : (
                 <>
                   <li>The full amount, in one payment mode. The receipt is saved on the hotel computer and the table becomes free.</li>
-                  <li>Part payment, discount / allowance, cheque, credit to a company (B.T.C.) or to a room: only at the counter.</li>
+                  <li>Part payment, discount / allowance, cheque{rcOk ? " or" : ","} credit to a company (B.T.C.){rcOk ? "" : " or to a room"}: only at the counter.</li>
                 </>
               )}
             </ul>
@@ -1520,13 +1602,17 @@ export default function KotStaffApp({ code }: { code: string }) {
               </div>
             )}
             <button type="button" disabled={!stlReady} onClick={sendSettle} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              {!payRec || !(due > 0)
+              {!(due > 0) || (isRc ? false : !payRec)
                 ? "Choose the payment mode"
-                : partBad
-                  ? "Type the amount received"
-                  : isPart
-                    ? `Take ${money(payNow)} — ${payLabel(payRec)} (part)`
-                    : `Settle ${money(payNow)} — ${payLabel(payRec)}`}
+                : isRc && !rcRec
+                  ? "Choose the room"
+                  : partBad
+                    ? "Type the amount received"
+                    : isRc
+                      ? `Post ${money(payNow)} to Room ${rcRec!.no}${isPart ? " (part)" : ""}`
+                      : isPart
+                        ? `Take ${money(payNow)} — ${payLabel(payRec!)} (part)`
+                        : `Settle ${money(payNow)} — ${payLabel(payRec!)}`}
             </button>
             <button type="button" onClick={() => go("room")} className={`${BTN_PLAIN} mt-3`}>
               Back

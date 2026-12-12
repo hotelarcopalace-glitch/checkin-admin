@@ -15,6 +15,7 @@ export const dynamic = "force-dynamic";
  *   or, to settle the bill made for a table:  {"cid":"..","outlet":"..","table":"..","settle":true,"pm":"1|3|6|7",
  *         "pc":"<mode code from state.pay>","txn":"..","rrn":"..","amt":"<amount due shown>",
  *         "recv":"<amount taken now, when less than amt: a part payment>","by":".."}
+ *         Room Credit: "pm":"5","pc":"","croom":"<occupied room whose account takes the bill>"
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.
  */

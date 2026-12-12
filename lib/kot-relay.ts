@@ -87,12 +87,14 @@ export type KotOrderIn = {
   bill: boolean; // true = make the bill of this table (no items); false = a KOT
   /** true = settle (take the payment of) the bill already made for this table; no items */
   settle: boolean;
-  pm: string; // settle: payment mode kind as the hotel listed it in state.pay ("1" cash, "3" card, "6" bank transfer, "7" e-wallet)
+  pm: string; // settle: payment mode kind as the hotel listed it in state.pay ("1" cash, "3" card, "6" bank transfer, "7" e-wallet),
+  // or "5" = Room Credit, which is not in state.pay: the bill goes to the account of the occupied room in croom
   pc: string; // settle: the mode's code from state.pay ("" = none)
   txn: string; // settle: transaction id (up to 16)
   rrn: string; // settle: RRN no. (up to 12)
   amt: string; // settle: the amount due the phone showed; the hotel refuses if it is no longer that
   recv: string; // settle: the amount taken now when it is less than the amount due (a part payment); "" = all of it
+  croom: string; // settle by Room Credit (pm "5"): the occupied room whose account takes the bill; "" otherwise
   waiter: string;
   by: string;
   items: KotItem[];
@@ -114,6 +116,7 @@ type Hotel = {
   bills: Set<string>; // outlets where the hotel lets a phone make a table's bill (flag B)
   settles: Set<string>; // outlets where the hotel lets a phone settle a table's bill (flag S)
   parts: Set<string>; // outlets where a settlement may be a part payment (flag A)
+  rcredits: Set<string>; // outlets where a settlement may be Room Credit (flag C)
   items: Set<string>; // "<outlet>\n<item code>"
   pending: Map<string, Pending>;
   finished: Map<string, Finished>;
@@ -181,13 +184,18 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
-  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", amt: "", recv: "" };
+  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", amt: "", recv: "", croom: "" };
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
-    if (!pm || !/^[1367]$/.test(pm)) return "Choose the payment mode";
+    if (!pm || !/^[13567]$/.test(pm)) return "Choose the payment mode";
     const pc = clean(r.pc, 4);
     if (pc === null || (pc !== "" && !/^[0-9A-Fa-f]{4}$/.test(pc))) return "Bad payment mode";
+    // Room Credit: the room whose account takes the bill, and nothing else of a payment mode
+    const croom = clean(r.croom, 4);
+    if (croom === null || (croom !== "" && !KOT_ROOM_RE.test(croom))) return "Bad room number";
+    if (pm === "5" ? !croom || pc !== "" : croom !== "") return pm === "5" ? "Choose the room for Room Credit" : "Bad payment mode";
+    const noRef = pm === "1" || pm === "5";
     const txn = cleanText(r.txn, 16);
     const rrn = cleanText(r.rrn, 12);
     if (txn === null || rrn === null) return "The Transaction ID / RRN No. is too long or has letters other than English";
@@ -204,7 +212,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     }
     return {
       cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "",
-      settle: true, pm, pc: pc.toUpperCase(), txn: pm === "1" ? "" : txn, rrn: pm === "1" ? "" : rrn, amt, recv,
+      settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, amt, recv, croom: croom.toUpperCase(),
     };
   }
   if (bill) {
@@ -229,7 +237,8 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
 
 const STATE_LISTS: [name: string, max: number, min: number][] = [
   // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory, B = table bill from the phone,
-  // S = bill settlement from the phone, X = transaction id + RRN compulsory in a settlement, A = a settlement may be a part payment
+  // S = bill settlement from the phone, X = transaction id + RRN compulsory in a settlement, A = a settlement may be a part payment,
+  // C = a settlement may be Room Credit
   ["outlets", 20, 2],
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
@@ -241,7 +250,7 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
 
 type StateSets = {
   outlets: Set<string>; rooms: Set<string>; tables: Set<string>; bills: Set<string>; settles: Set<string>; parts: Set<string>;
-  items: Set<string>;
+  rcredits: Set<string>; items: Set<string>;
 };
 
 function cell(v: unknown): string {
@@ -292,6 +301,11 @@ function checkState(s: Record<string, unknown>): StateSets | string {
         .filter((e) => typeof e[2] === "string" && e[2].toUpperCase().includes("S") && e[2].toUpperCase().includes("A"))
         .map((e) => cell(e[0]))
     ),
+    rcredits: new Set(
+      col("outlets")
+        .filter((e) => typeof e[2] === "string" && e[2].toUpperCase().includes("S") && e[2].toUpperCase().includes("C"))
+        .map((e) => cell(e[0]))
+    ),
     items: new Set(col("items").map((e) => cell(e[0]) + "\n" + cell(e[1]))),
   };
 }
@@ -312,6 +326,7 @@ function dropState(h: Hotel) {
   h.bills = new Set();
   h.settles = new Set();
   h.parts = new Set();
+  h.rcredits = new Set();
   h.items = new Set();
 }
 
@@ -386,7 +401,7 @@ function hotel(code: string, now: number): Hotel {
   if (!h) {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
-      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), items: new Set(),
+      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), items: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
     };
     store.set(code, h);
@@ -418,6 +433,7 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.bills = sets.bills;
   h.settles = sets.settles;
   h.parts = sets.parts;
+  h.rcredits = sets.rcredits;
   h.items = sets.items;
   h.lastSeen = now;
   guard(h);
@@ -438,7 +454,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
       outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
-      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, amt: o.amt, recv: o.recv,
+      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, amt: o.amt, recv: o.recv, croom: o.croom,
     });
   }
   return { needState: h.state === null, orders };
@@ -547,6 +563,12 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
     // a hotel program that does not know part payments would settle the whole bill: never pass one on to it
     if (o.settle && o.recv !== "" && !h.parts.has(o.outlet)) {
       return { error: "Only the full amount can be taken from the phone at this hotel.", status: 422 };
+    }
+    if (o.settle && o.pm === "5") {
+      if (!h.rcredits.has(o.outlet)) {
+        return { error: "Room Credit from the phone is not available at this hotel. Ask the cashier.", status: 422 };
+      }
+      if (!h.rooms.has(o.croom)) return { error: `Room ${o.croom} is not in the hotel's occupied rooms now.`, status: 422 };
     }
     if (o.table) {
       if (!h.tables.has(o.outlet + "\n" + o.table)) return { error: `Table ${o.table} is not in this outlet's tables now.`, status: 422 };
