@@ -27,10 +27,10 @@ const STATUS_EVERY_MS = 2_000;
 type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
 type Room = { no: string; name: string; pax: string };
-/** f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory. */
+/** f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone. */
 type Outlet = Named & { f: string };
-/** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). */
-type Tbl = { o: string; no: string; st: number };
+/** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
+type Tbl = { o: string; no: string; st: number; amt: number };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
 type Waiter = Named & { o: string };
 type Menu = { hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[] };
@@ -41,6 +41,7 @@ type OrderBody = {
   room?: string; // a room order
   table?: string; // or a table order
   pax?: string; // persons at the table
+  bill?: boolean; // true = make the table's bill (no items)
   waiter: string;
   by: string;
   items: { c: string; q: number; m: string }[];
@@ -49,7 +50,10 @@ type OrderBody = {
 
 /** send = being posted, wait = with the server, neterr = the post did not get through. */
 type RecSt = "send" | "wait" | "done" | "fail" | "lost" | "neterr";
-type Rec = { cid: string; id: string; at: number; room: string; tbl?: string; n: number; st: RecSt; kot: string; msg: string; body?: OrderBody };
+type Rec = {
+  cid: string; id: string; at: number; room: string; tbl?: string; n: number; st: RecSt; kot: string; msg: string;
+  bill?: boolean; amt?: string; body?: OrderBody;
+};
 
 /** "Room 101" or "Table 5" of a sent order. */
 function whereOf(r: { room: string; tbl?: string }): string {
@@ -57,7 +61,7 @@ function whereOf(r: { room: string; tbl?: string }): string {
 }
 
 type Line = { q: number; m: string };
-type View = "room" | "items" | "review" | "sent" | "recent" | "who";
+type View = "room" | "items" | "review" | "bill" | "sent" | "recent" | "who";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -110,7 +114,7 @@ function toMenu(raw: unknown): Menu {
       .map((e) => ({ c: str(e[0]), n: str(e[1]), f: str(e[2]).toUpperCase() || "R" }))
       .filter((x) => x.c),
     tables: rowsOf(s.tables)
-      .map((e) => ({ o: str(e[0]), no: str(e[1]).toUpperCase(), st: Number(e[2]) || 0 }))
+      .map((e) => ({ o: str(e[0]), no: str(e[1]).toUpperCase(), st: Number(e[2]) || 0, amt: Number(e[3]) || 0 }))
       .filter((x) => x.o && x.no),
     groups: named("groups"),
     waiters: rowsOf(s.waiters)
@@ -308,16 +312,16 @@ export default function KotStaffApp({ code }: { code: string }) {
       if (!r.ok || !r.j) return;
       setNet(true);
       setOnline(r.j.online === true);
-      const got = new Map<string, { st: string; kot: string; msg: string }>();
+      const got = new Map<string, { st: string; kot: string; msg: string; amt: string }>();
       for (const o of Array.isArray(r.j.orders) ? (r.j.orders as Record<string, unknown>[]) : []) {
-        if (o && typeof o.id === "string" && o.st !== "wait") got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg) });
+        if (o && typeof o.id === "string" && o.st !== "wait") got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg), amt: str(o.amt) });
       }
       if (got.size === 0) return;
       setRecent((list) =>
         list.map((x) => {
           const o = x.st === "wait" ? got.get(x.id) : undefined;
           if (!o) return x;
-          if (o.st === "done" || o.st === "fail") return { ...x, st: o.st, kot: o.kot, msg: o.msg, body: undefined };
+          if (o.st === "done" || o.st === "fail") return { ...x, st: o.st, kot: o.kot, msg: o.msg, amt: o.amt || undefined, body: undefined };
           return { ...x, st: "lost" }; // the server does not know it any more: it can be sent again
         })
       );
@@ -368,7 +372,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         const old = list.find((r) => r.cid === cid);
         const rec: Rec = {
           cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
-          n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", body,
+          n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -385,7 +389,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           setRecent((list) => list.filter((x) => x.cid !== cid));
           tryRef.current = null;
           setNotice(msg || "The order was not taken. Please check it and send again.");
-          setView((v) => (v === "sent" ? "review" : v));
+          setView((v) => (v === "sent" ? (body.bill ? "bill" : "review") : v));
           return;
         }
         patch({ st: "neterr", msg: msg || "The server did not take the order." });
@@ -438,6 +442,8 @@ export default function KotStaffApp({ code }: { code: string }) {
   const whereNow = tblMode ? `Table ${table}` : `Room ${room}`;
   const askPax = tblMode && !!curOutletRec?.f.includes("P");
   const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
+  // the hotel lets a phone make this table's bill, and the table has KOTs on it
+  const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -525,6 +531,19 @@ export default function KotStaffApp({ code }: { code: string }) {
       note: note.trim(),
     };
     // the same order pressed again (after a network error) keeps its id, so it cannot print twice
+    const sig = JSON.stringify(base);
+    const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
+    tryRef.current = { sig, cid };
+    setNotice("");
+    setActiveCid(cid);
+    go("sent");
+    void post({ cid, ...base });
+  };
+
+  const sendBill = () => {
+    if (!me || !canBill || lines.length > 0) return;
+    const base = { outlet: curOutlet, table, bill: true, waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "" };
+    // pressed again after a network error: the same id, so the hotel cannot make two bills of it
     const sig = JSON.stringify(base);
     const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
     tryRef.current = { sig, cid };
@@ -841,6 +860,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                     <div className={`mt-1.5 text-[11px] font-medium ${x.st === 1 ? "text-[#9a5b00]" : "text-[#8a7f6b]"}`}>
                       {x.st === 2 ? "Bill pending" : x.st === 1 ? "Running" : "Free"}
                     </div>
+                    <div className="mt-0.5 text-[11px] tabular-nums text-[#6b604d]">
+                      {x.st !== 0 && x.amt > 0 ? `Rs ${Math.round(x.amt).toLocaleString("en-IN")}` : "\u00a0"}
+                    </div>
                   </button>
                 ))}
               </div>
@@ -920,6 +942,20 @@ export default function KotStaffApp({ code }: { code: string }) {
               </span>
               <span className="shrink-0 text-[12.5px] font-medium text-[#8a5a0a] underline">Change</span>
             </button>
+            {canBill && tblRec && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotice("");
+                  go("bill");
+                }}
+                className="mt-2 flex w-full items-center gap-3 rounded-xl bg-white px-3.5 py-2.5 text-left shadow-sm ring-1 ring-[#d9c9a3] active:bg-[#fbf3e0]"
+              >
+                <span className="min-w-0 flex-1 text-[14.5px] font-semibold">Make the bill of this table</span>
+                {tblRec.amt > 0 && <span className="shrink-0 text-[13.5px] tabular-nums text-[#5f5544]">{money(tblRec.amt)}</span>}
+                <span aria-hidden className="shrink-0 text-[18px] leading-none text-[#b07410]">&rsaquo;</span>
+              </button>
+            )}
 
             {!tblMode && roomOutlets.length > 1 && (
               <div role="tablist" aria-label="Outlet" className="-mx-3 mt-3 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
@@ -1191,6 +1227,51 @@ export default function KotStaffApp({ code }: { code: string }) {
           </>
         )}
 
+        {/* ---------------- make the bill of a running table ---------------- */}
+        {view === "bill" && (
+          <>
+            <section className={`${CARD} text-center`}>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Make the bill</div>
+              <div className="mt-1 text-[34px] font-bold leading-tight">Table {table}</div>
+              <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">{curOutletRec?.n || curOutlet}</div>
+              {canBill && tblRec && tblRec.amt > 0 && (
+                <div className="mt-3 rounded-xl bg-[#fff6e3] px-3 py-2.5">
+                  <div className="text-[12.5px] text-[#7a5410]">KOTs on this table so far (with taxes)</div>
+                  <div className="text-[24px] font-bold tabular-nums">{money(tblRec.amt)}</div>
+                </div>
+              )}
+              {!canBill && (
+                <div role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
+                  {tblRec?.st === 2
+                    ? "The bill of this table is already made. It is waiting for payment at the counter."
+                    : "This table has no KOT to bill now."}
+                </div>
+              )}
+            </section>
+            <ul className="mt-3 list-disc space-y-1 pl-6 pr-1 text-[13.5px] text-[#5f5544]">
+              <li>The bill is made and printed on the hotel computer.</li>
+              <li>After the bill, this table takes no new KOT until the bill is settled at the counter.</li>
+              <li>A discount or the guest&apos;s name can be put only on the hotel computer.</li>
+            </ul>
+            {lines.length > 0 && (
+              <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-[14.5px] font-medium text-red-800">
+                {lines.length} chosen {lines.length === 1 ? "item is" : "items are"} not sent yet. Send that KOT first, or take the items out.
+              </div>
+            )}
+            {!online && (
+              <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
+                Hotel computer is offline — the bill cannot be made now
+              </div>
+            )}
+            <button type="button" disabled={!canBill || lines.length > 0} onClick={sendBill} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              Make bill
+            </button>
+            <button type="button" onClick={() => go(target ? "items" : "room")} className={`${BTN_PLAIN} mt-3`}>
+              Back
+            </button>
+          </>
+        )}
+
         {/* ---------------- after Send ---------------- */}
         {view === "sent" && (
           <>
@@ -1203,15 +1284,18 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <div aria-hidden className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-white/20 text-4xl">
                   &#10003;
                 </div>
-                <h2 className="mt-3 text-[26px] font-bold leading-tight">KOT No. {active.kot || "-"} saved</h2>
+                <h2 className="mt-3 text-[26px] font-bold leading-tight">
+                  {active.bill ? `Bill No. ${active.kot || "-"} made` : `KOT No. ${active.kot || "-"} saved`}
+                </h2>
                 <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
+                {active.bill && active.amt && <p className="mt-2 text-[30px] font-bold tabular-nums leading-tight">{money(Number(active.amt) || 0)}</p>}
                 {active.msg && <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[15px] font-semibold text-[#8c2f1f]">{active.msg}</p>}
               </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
-                <h2 className="text-[24px] font-bold leading-tight">KOT not saved</h2>
+                <h2 className="text-[24px] font-bold leading-tight">{active.bill ? "Bill not made" : "KOT not saved"}</h2>
                 <p className="mt-1 text-[17px] font-semibold">{whereOf(active)}</p>
-                <p className="mt-3 break-words text-[16px]">{active.msg || "The hotel computer refused the order."}</p>
+                <p className="mt-3 break-words text-[16px]">{active.msg || (active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
               </section>
             ) : active.st === "lost" || active.st === "neterr" ? (
               <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
@@ -1234,7 +1318,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <h2 className="mt-4 text-[22px] font-bold">Sending ...</h2>
                 <p className="mt-1 text-[16px] font-semibold">{whereOf(active)}</p>
                 <p className="mt-2 text-[14.5px] text-[#5f5544]">
-                  {active.st === "send" ? "Going to the server." : "Waiting for the hotel computer to save and print it."}
+                  {active.st === "send"
+                    ? "Going to the server."
+                    : active.bill
+                      ? "Waiting for the hotel computer to make and print the bill."
+                      : "Waiting for the hotel computer to save and print it."}
                 </p>
                 {active.st === "wait" && !online && (
                   <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
@@ -1251,8 +1339,8 @@ export default function KotStaffApp({ code }: { code: string }) {
             ) : (
               <>
                 {(active?.st === "fail" || active?.st === "neterr") && (
-                  <button type="button" onClick={() => go("review")} className={`${BTN_PLAIN} mt-4`}>
-                    Back to the order
+                  <button type="button" onClick={() => go(active.bill ? "bill" : "review")} className={`${BTN_PLAIN} mt-4`}>
+                    {active.bill ? "Back" : "Back to the order"}
                   </button>
                 )}
                 {active && active.st !== "send" && (
@@ -1281,7 +1369,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
-                          {r.n} {r.n === 1 ? "item" : "items"}
+                          {r.bill ? `Bill${r.amt ? " · " + money(Number(r.amt) || 0) : ""}` : `${r.n} ${r.n === 1 ? "item" : "items"}`}
                         </span>
                       </span>
                       <span
@@ -1293,7 +1381,13 @@ export default function KotStaffApp({ code }: { code: string }) {
                               : "bg-red-100 text-red-800"
                         }`}
                       >
-                        {r.st === "done" ? `KOT ${r.kot || "-"}` : r.st === "wait" || r.st === "send" ? "Waiting" : r.st === "fail" ? "Not saved" : "Not delivered"}
+                        {r.st === "done"
+                          ? `${r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
+                          : r.st === "wait" || r.st === "send"
+                            ? "Waiting"
+                            : r.st === "fail"
+                              ? r.bill ? "Not made" : "Not saved"
+                              : "Not delivered"}
                       </span>
                     </div>
                     {r.st === "fail" && r.msg && <p className="mt-1.5 break-words text-[13px] text-red-700">{r.msg}</p>}

@@ -84,6 +84,7 @@ export type KotOrderIn = {
   room: string; // a room order: the room number, and table is ""
   table: string; // a table order: the table number, and room is ""
   pax: string; // persons at the table (digits, "" = not given); always "" for a room
+  bill: boolean; // true = make the bill of this table (no items); false = a KOT
   waiter: string;
   by: string;
   items: KotItem[];
@@ -91,7 +92,7 @@ export type KotOrderIn = {
 };
 
 type Pending = KotOrderIn & { id: string; at: number };
-type Finished = { cid: string; at: number; st: "done" | "fail"; kot: string; msg: string; auto: boolean };
+type Finished = { cid: string; at: number; st: "done" | "fail"; kot: string; msg: string; amt: string; auto: boolean };
 
 type Hotel = {
   created: number;
@@ -102,6 +103,7 @@ type Hotel = {
   outlets: Set<string>;
   rooms: Set<string>;
   tables: Set<string>; // "<outlet>\n<table no>"
+  bills: Set<string>; // outlets where the hotel lets a phone make a table's bill (flag B)
   items: Set<string>; // "<outlet>\n<item code>"
   pending: Map<string, Pending>;
   finished: Map<string, Finished>;
@@ -157,12 +159,20 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   const paxIn = clean(r.pax, 3);
   if (paxIn === null || (paxIn !== "" && !/^[0-9]{1,3}$/.test(paxIn))) return "Bad number of persons";
   const pax = table ? paxIn : "";
+  if (r.bill !== undefined && typeof r.bill !== "boolean") return "Bad order";
+  const bill = r.bill === true;
+  if (bill && !table) return "A bill from the phone is only for a table";
   const waiter = clean(r.waiter, 8);
   if (waiter === null || (waiter !== "" && !KOT_ID_RE.test(waiter))) return "Bad waiter";
   const by = cleanText(r.by, 20);
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
+  if (bill) {
+    // a bill takes what is already on the table: it brings no items of its own
+    if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A bill has no items";
+    return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: true, waiter, by, items: [], note: "" };
+  }
   if (!Array.isArray(r.items) || r.items.length < 1 || r.items.length > 40) return "Between 1 and 40 items in one order";
   const items: KotItem[] = [];
   for (let i = 0; i < r.items.length; i++) {
@@ -175,19 +185,20 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     if (m === null) return `Item ${i + 1}: the remark is too long or has letters other than English`;
     items.push({ c, q: it.q, m });
   }
-  return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax, waiter, by, items, note };
+  return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax, bill: false, waiter, by, items, note };
 }
 
 const STATE_LISTS: [name: string, max: number, min: number][] = [
-  ["outlets", 20, 2], // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory
+  // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory, B = table bill from the phone
+  ["outlets", 20, 2],
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
   ["rooms", 1500, 1], // [room no, guest name, pax]
-  ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled]
+  ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled, amount]
   ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
 ];
 
-type StateSets = { outlets: Set<string>; rooms: Set<string>; tables: Set<string>; items: Set<string> };
+type StateSets = { outlets: Set<string>; rooms: Set<string>; tables: Set<string>; bills: Set<string>; items: Set<string> };
 
 function cell(v: unknown): string {
   return String(v).trim();
@@ -222,6 +233,11 @@ function checkState(s: Record<string, unknown>): StateSets | string {
     outlets: new Set(col("outlets").map((e) => cell(e[0]))),
     rooms: new Set(col("rooms").map((e) => cell(e[0]))),
     tables: new Set(col("tables").map((e) => cell(e[0]) + "\n" + cell(e[1]).toUpperCase())),
+    bills: new Set(
+      col("outlets")
+        .filter((e) => typeof e[2] === "string" && e[2].toUpperCase().includes("B"))
+        .map((e) => cell(e[0]))
+    ),
     items: new Set(col("items").map((e) => cell(e[0]) + "\n" + cell(e[1]))),
   };
 }
@@ -239,6 +255,7 @@ function dropState(h: Hotel) {
   h.outlets = new Set();
   h.rooms = new Set();
   h.tables = new Set();
+  h.bills = new Set();
   h.items = new Set();
 }
 
@@ -251,7 +268,7 @@ function expire(h: Hotel, now: number) {
   for (const [id, o] of h.pending) {
     if (now - o.at > PENDING_MS) {
       h.pending.delete(id);
-      h.finished.set(id, { cid: o.cid, at: now, st: "fail", kot: "", msg: KOT_TIMEOUT_MSG, auto: true });
+      h.finished.set(id, { cid: o.cid, at: now, st: "fail", kot: "", msg: KOT_TIMEOUT_MSG, amt: "", auto: true });
     }
   }
   for (const [id, f] of h.finished) {
@@ -313,7 +330,7 @@ function hotel(code: string, now: number): Hotel {
   if (!h) {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
-      outlets: new Set(), rooms: new Set(), tables: new Set(), items: new Set(),
+      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), items: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
     };
     store.set(code, h);
@@ -342,6 +359,7 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.outlets = sets.outlets;
   h.rooms = sets.rooms;
   h.tables = sets.tables;
+  h.bills = sets.bills;
   h.items = sets.items;
   h.lastSeen = now;
   guard(h);
@@ -361,7 +379,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
   for (const o of h.pending.values()) {
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
-      outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
+      outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
     });
   }
   return { needState: h.state === null, orders };
@@ -394,7 +412,7 @@ export function kotWaitForOrder(code: string, ms: number, signal: AbortSignal): 
   });
 }
 
-export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string };
+export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string; amt: string };
 
 /** Validates the results the hotel posts; returns the cleaned list or an error text. */
 export function kotCleanResults(raw: unknown): KotResultIn[] | string {
@@ -407,10 +425,12 @@ export function kotCleanResults(raw: unknown): KotResultIn[] | string {
     if (typeof r !== "object" || r === null) return `Result ${i + 1}: bad entry`;
     if (typeof r.id !== "string" || !/^[0-9a-f]{16}$/.test(r.id)) return `Result ${i + 1}: bad id`;
     if (typeof r.ok !== "boolean") return `Result ${i + 1}: ok must be true or false`;
-    const kot = clean(r.kot, 40); // a long order is saved as several KOTs: "101,102,103"
+    const kot = clean(r.kot, 40); // a long order is saved as several KOTs: "101,102,103"; for a bill, the bill number
     const msg = clean(r.msg, 120);
     if (kot === null || msg === null) return `Result ${i + 1}: text too long or not printable ASCII`;
-    out.push({ id: r.id, ok: r.ok, kot, msg });
+    const amt = clean(r.amt, 14); // a bill's net amount, e.g. "1234.00"
+    if (amt === null || (amt !== "" && !/^[0-9]{1,10}(\.[0-9]{1,2})?$/.test(amt))) return `Result ${i + 1}: bad amount`;
+    out.push({ id: r.id, ok: r.ok, kot, msg, amt });
   }
   return out;
 }
@@ -429,7 +449,7 @@ export function kotPutResults(code: string, results: KotResultIn[]) {
     const cid = o ? o.cid : old!.cid;
     h.pending.delete(r.id);
     h.finished.delete(r.id);
-    h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, auto: false });
+    h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, amt: r.ok ? r.amt : "", auto: false });
   }
   expire(h, now);
 }
@@ -459,6 +479,9 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
 
   if (h.state !== null) {
     if (!h.outlets.has(o.outlet)) return { error: "This outlet is not in the hotel's list now. Reload the page.", status: 422 };
+    if (o.bill && !h.bills.has(o.outlet)) {
+      return { error: "Bills from the phone are switched off at the hotel. Ask the cashier.", status: 422 };
+    }
     if (o.table) {
       if (!h.tables.has(o.outlet + "\n" + o.table)) return { error: `Table ${o.table} is not in this outlet's tables now.`, status: 422 };
     } else if (!h.rooms.has(o.room)) {
@@ -484,7 +507,7 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
   return { id };
 }
 
-export type KotStatus = { id: string; st: "wait" | "done" | "fail" | "lost"; kot: string; msg: string };
+export type KotStatus = { id: string; st: "wait" | "done" | "fail" | "lost"; kot: string; msg: string; amt: string };
 
 /** For a phone: what became of its orders. An id nobody knows (server restarted) is "lost". */
 export function kotStatus(code: string, ids: string[]): { online: boolean; orders: KotStatus[] } {
@@ -494,9 +517,9 @@ export function kotStatus(code: string, ids: string[]): { online: boolean; order
   if (h) expire(h, now);
   const orders = ids.map((id): KotStatus => {
     const f = h?.finished.get(id);
-    if (f) return { id, st: f.st, kot: f.kot, msg: f.msg };
-    if (h?.pending.has(id)) return { id, st: "wait", kot: "", msg: "" };
-    return { id, st: "lost", kot: "", msg: "" };
+    if (f) return { id, st: f.st, kot: f.kot, msg: f.msg, amt: f.amt };
+    if (h?.pending.has(id)) return { id, st: "wait", kot: "", msg: "", amt: "" };
+    return { id, st: "lost", kot: "", msg: "", amt: "" };
   });
   return { online: h ? isOnline(h, now) : false, orders };
 }

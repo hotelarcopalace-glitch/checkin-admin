@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  *
  * GET /api/kot/<code>/status?ids=a,b,c   header X-Staff-Key (at most 30 ids)
  *        -> {"ok":true,"online":bool,"orders":[{"id":"..","st":"wait"|"done"|"fail"|"lost",
- *            "kot":"..","msg":".."}]}
+ *            "kot":"..","msg":"..","amt":".."}]}
  * "lost" = an id the server does not know (it was restarted): the phone sends the order again.
  */
 
