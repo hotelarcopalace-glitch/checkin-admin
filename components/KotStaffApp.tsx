@@ -27,13 +27,18 @@ const STATUS_EVERY_MS = 2_000;
 type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
 type Room = { no: string; name: string; pax: string };
-/** f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone. */
+/**
+ * f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone,
+ * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement.
+ */
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
 type Tbl = { o: string; no: string; st: number; amt: number };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
 type Waiter = Named & { o: string };
-type Menu = { hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[] };
+/** A payment mode a bill can be settled in from the phone. k: "1" cash, "3" card, "6" bank transfer (or the hotel's own mode), "7" e-wallet. */
+type Pay = { k: string; c: string; n: string };
+type Menu = { hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[] };
 
 type OrderBody = {
   cid: string;
@@ -42,6 +47,12 @@ type OrderBody = {
   table?: string; // or a table order
   pax?: string; // persons at the table
   bill?: boolean; // true = make the table's bill (no items)
+  settle?: boolean; // true = take the payment of the table's bill (no items)
+  pm?: string; // settle: the payment mode's kind and code, as the hotel listed them
+  pc?: string;
+  txn?: string; // settle: transaction id / RRN no. of a card, bank or wallet payment
+  rrn?: string;
+  amt?: string; // settle: the amount due as this phone showed it
   waiter: string;
   by: string;
   items: { c: string; q: number; m: string }[];
@@ -53,7 +64,13 @@ type RecSt = "send" | "wait" | "done" | "fail" | "lost" | "neterr";
 type Rec = {
   cid: string; id: string; at: number; room: string; tbl?: string; n: number; st: RecSt; kot: string; msg: string;
   bill?: boolean; amt?: string; body?: OrderBody;
+  stl?: boolean; pmn?: string; // a settlement, and the payment mode's name
 };
+
+/** "Cash", "Card VISA", "e-Wallet Paytm" ... */
+function payLabel(p: Pay): string {
+  return p.k === "3" ? `Card ${p.n}` : p.k === "7" ? `e-Wallet ${p.n}` : p.n;
+}
 
 /** "Room 101" or "Table 5" of a sent order. */
 function whereOf(r: { room: string; tbl?: string }): string {
@@ -61,7 +78,7 @@ function whereOf(r: { room: string; tbl?: string }): string {
 }
 
 type Line = { q: number; m: string };
-type View = "room" | "items" | "review" | "bill" | "sent" | "recent" | "who";
+type View = "room" | "items" | "review" | "bill" | "settle" | "sent" | "recent" | "who";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -116,6 +133,9 @@ function toMenu(raw: unknown): Menu {
     tables: rowsOf(s.tables)
       .map((e) => ({ o: str(e[0]), no: str(e[1]).toUpperCase(), st: Number(e[2]) || 0, amt: Number(e[3]) || 0 }))
       .filter((x) => x.o && x.no),
+    pay: rowsOf(s.pay)
+      .map((e) => ({ k: str(e[0]), c: str(e[1]).toUpperCase(), n: str(e[2]) }))
+      .filter((x) => /^[1367]$/.test(x.k) && x.n),
     groups: named("groups"),
     waiters: rowsOf(s.waiters)
       .map((e) => ({ c: str(e[0]), n: str(e[1]), o: str(e[2]) }))
@@ -180,6 +200,12 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [mode, setMode] = useState<"room" | "table">("room"); // what step 1 lists
   const [table, setTable] = useState(""); // table number, in the outlet in use
   const [pax, setPax] = useState("");
+  // settling a bill: the payment mode chosen (kind + code), transaction id, RRN no.
+  const [payKey, setPayKey] = useState("");
+  const [txn, setTxn] = useState("");
+  const [rrn, setRrn] = useState("");
+  // the amount the hotel said is really due on a table's bill, when it refused a settlement for another amount
+  const [dueFix, setDueFix] = useState<{ o: string; no: string; amt: number } | null>(null);
   const [outlet, setOutlet] = useState("");
   const [cart, setCart] = useState<Record<string, Line>>({}); // item code -> line, for the outlet in use
   const [note, setNote] = useState("");
@@ -373,6 +399,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         const rec: Rec = {
           cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
           n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
+          stl: body.settle || undefined, pmn: old?.pmn,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -389,7 +416,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           setRecent((list) => list.filter((x) => x.cid !== cid));
           tryRef.current = null;
           setNotice(msg || "The order was not taken. Please check it and send again.");
-          setView((v) => (v === "sent" ? (body.bill ? "bill" : "review") : v));
+          setView((v) => (v === "sent" ? (body.settle ? "settle" : body.bill ? "bill" : "review") : v));
           return;
         }
         patch({ st: "neterr", msg: msg || "The server did not take the order." });
@@ -444,6 +471,15 @@ export default function KotStaffApp({ code }: { code: string }) {
   const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
   // the hotel lets a phone make this table's bill, and the table has KOTs on it
   const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
+  // the hotel lets a phone settle a bill of this outlet, in these payment modes
+  const pays = menu?.pay ?? [];
+  const stlOn = tblMode && !!curOutletRec?.f.includes("S") && pays.length > 0;
+  const canSettle = stlOn && tblRec?.st === 2;
+  const payRec = pays.find((p) => p.k + p.c === payKey);
+  const txnMust = !!curOutletRec?.f.includes("X");
+  // the amount to take: what the table shows, or what the hotel said is really due when it refused a settlement
+  const due = dueFix && dueFix.o === curOutlet && dueFix.no === table ? dueFix.amt : (tblRec?.amt ?? 0);
+  const stlReady = canSettle && !!payRec && due > 0 && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== ""));
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -551,6 +587,24 @@ export default function KotStaffApp({ code }: { code: string }) {
     setActiveCid(cid);
     go("sent");
     void post({ cid, ...base });
+  };
+
+  const sendSettle = () => {
+    if (!me || !stlReady || !payRec) return;
+    const cash = payRec.k === "1";
+    const base = {
+      outlet: curOutlet, table, settle: true, pm: payRec.k, pc: payRec.c, txn: cash ? "" : asciiText(txn, 16).trim(),
+      rrn: cash ? "" : asciiText(rrn, 12).trim(), amt: due.toFixed(2), waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
+    };
+    // pressed again after a network error: the same id, so the hotel cannot take one payment twice
+    const sig = JSON.stringify(base);
+    const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
+    tryRef.current = { sig, cid };
+    setNotice("");
+    setActiveCid(cid);
+    go("sent");
+    void post({ cid, ...base });
+    setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: payLabel(payRec) } : r)));
   };
 
   const newOrder = () => {
@@ -845,20 +899,35 @@ export default function KotStaffApp({ code }: { code: string }) {
                   <button
                     key={x.no}
                     type="button"
-                    disabled={x.st === 2}
+                    disabled={x.st === 2 && !stlOn}
                     onClick={() => {
                       setTable(x.no);
                       setPax("");
                       setNotice("");
+                      if (x.st === 2) {
+                        // bill made: the only thing left for this table is its payment
+                        setPayKey("");
+                        setTxn("");
+                        setRrn("");
+                        setDueFix(null);
+                        go("settle");
+                        return;
+                      }
                       go("items");
                     }}
                     className={`min-w-0 rounded-xl px-1.5 py-2.5 text-center shadow-sm ring-1 ring-black/10 ${
-                      x.st === 2 ? "bg-[#ece7dc] text-[#9a917f]" : x.st === 1 ? "bg-[#fff1d1] active:bg-[#fbe5b0]" : "bg-white active:bg-[#fbf3e0]"
+                      x.st === 2
+                        ? stlOn
+                          ? "bg-[#e3f3e8] active:bg-[#cfe9d7]"
+                          : "bg-[#ece7dc] text-[#9a917f]"
+                        : x.st === 1
+                          ? "bg-[#fff1d1] active:bg-[#fbe5b0]"
+                          : "bg-white active:bg-[#fbf3e0]"
                     } ${table === x.no ? "outline outline-2 outline-[#e39a1b]" : ""}`}
                   >
                     <div className="text-[22px] font-bold leading-none">{x.no}</div>
-                    <div className={`mt-1.5 text-[11px] font-medium ${x.st === 1 ? "text-[#9a5b00]" : "text-[#8a7f6b]"}`}>
-                      {x.st === 2 ? "Bill pending" : x.st === 1 ? "Running" : "Free"}
+                    <div className={`mt-1.5 text-[11px] font-medium ${x.st === 1 ? "text-[#9a5b00]" : x.st === 2 && stlOn ? "text-[#1d6b3a]" : "text-[#8a7f6b]"}`}>
+                      {x.st === 2 ? (stlOn ? "Settle bill" : "Bill pending") : x.st === 1 ? "Running" : "Free"}
                     </div>
                     <div className="mt-0.5 text-[11px] tabular-nums text-[#6b604d]">
                       {x.st !== 0 && x.amt > 0 ? `Rs ${Math.round(x.amt).toLocaleString("en-IN")}` : "\u00a0"}
@@ -1272,6 +1341,105 @@ export default function KotStaffApp({ code }: { code: string }) {
           </>
         )}
 
+        {/* ---------------- settle (take the payment of) a table's bill ---------------- */}
+        {view === "settle" && (
+          <>
+            <section className={`${CARD} text-center`}>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#1d6b3a]">Settle the bill</div>
+              <div className="mt-1 text-[34px] font-bold leading-tight">Table {table}</div>
+              <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">{curOutletRec?.n || curOutlet}</div>
+              {canSettle && due > 0 && (
+                <div className="mt-3 rounded-xl bg-[#e9f6ed] px-3 py-2.5">
+                  <div className="text-[12.5px] text-[#1d6b3a]">Amount to take</div>
+                  <div className="text-[30px] font-bold tabular-nums leading-tight">{money(due)}</div>
+                </div>
+              )}
+              {!canSettle && (
+                <div role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
+                  {tblRec?.st === 2
+                    ? "Bill settlement from the phone is switched off at the hotel. Ask the cashier."
+                    : "This table has no bill waiting for payment now."}
+                </div>
+              )}
+            </section>
+
+            {canSettle && (
+              <>
+                <h3 className="mt-4 text-[15px] font-semibold">Payment received by</h3>
+                <div className="mt-2 grid grid-cols-2 gap-2">
+                  {pays.map((p) => {
+                    const on = payKey === p.k + p.c;
+                    return (
+                      <button
+                        key={p.k + p.c}
+                        type="button"
+                        aria-pressed={on}
+                        onClick={() => {
+                          setPayKey(p.k + p.c);
+                          setNotice("");
+                        }}
+                        className={`min-w-0 rounded-xl px-2 py-3 text-center shadow-sm ring-1 ${
+                          on ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                        }`}
+                      >
+                        {p.k !== "1" && (
+                          <span className={`block text-[11px] font-medium ${on ? "text-white/80" : "text-[#8a7f6b]"}`}>
+                            {p.k === "3" ? "Card" : p.k === "7" ? "e-Wallet" : "Bank"}
+                          </span>
+                        )}
+                        <span className="block break-words text-[16px] font-bold leading-tight">{p.n}</span>
+                      </button>
+                    );
+                  })}
+                </div>
+
+                {payRec && payRec.k !== "1" && (
+                  <div className="mt-3 grid grid-cols-1 gap-2">
+                    <label className="block">
+                      <span className="text-[13px] font-medium text-[#5f5544]">Transaction ID {txnMust ? "(compulsory)" : "(if any)"}</span>
+                      <input
+                        value={txn}
+                        onChange={(e) => setTxn(asciiText(e.target.value, 16))}
+                        maxLength={16}
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        className={INPUT}
+                      />
+                    </label>
+                    <label className="block">
+                      <span className="text-[13px] font-medium text-[#5f5544]">RRN No. {txnMust ? "(compulsory)" : "(if any)"}</span>
+                      <input
+                        value={rrn}
+                        onChange={(e) => setRrn(asciiText(e.target.value, 12))}
+                        maxLength={12}
+                        autoComplete="off"
+                        autoCapitalize="characters"
+                        className={INPUT}
+                      />
+                    </label>
+                  </div>
+                )}
+              </>
+            )}
+
+            <ul className="mt-3 list-disc space-y-1 pl-6 pr-1 text-[13.5px] text-[#5f5544]">
+              <li>The full amount, in one payment mode. The receipt is saved on the hotel computer and the table becomes free.</li>
+              <li>Part payment, discount / allowance, cheque, credit to a company (B.T.C.) or to a room: only at the counter.</li>
+            </ul>
+            {!online && (
+              <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
+                Hotel computer is offline — the bill cannot be settled now
+              </div>
+            )}
+            <button type="button" disabled={!stlReady} onClick={sendSettle} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {payRec && due > 0 ? `Settle ${money(due)} — ${payLabel(payRec)}` : "Choose the payment mode"}
+            </button>
+            <button type="button" onClick={() => go("room")} className={`${BTN_PLAIN} mt-3`}>
+              Back
+            </button>
+          </>
+        )}
+
         {/* ---------------- after Send ---------------- */}
         {view === "sent" && (
           <>
@@ -1285,17 +1453,23 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">
-                  {active.bill ? `Bill No. ${active.kot || "-"} made` : `KOT No. ${active.kot || "-"} saved`}
+                  {active.stl ? "Bill settled" : active.bill ? `Bill No. ${active.kot || "-"} made` : `KOT No. ${active.kot || "-"} saved`}
                 </h2>
                 <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
-                {active.bill && active.amt && <p className="mt-2 text-[30px] font-bold tabular-nums leading-tight">{money(Number(active.amt) || 0)}</p>}
+                {active.stl && (
+                  <p className="mt-1 text-[16px] font-medium">
+                    Receipt No. {active.kot || "-"}
+                    {active.pmn ? ` · ${active.pmn}` : ""}
+                  </p>
+                )}
+                {(active.bill || active.stl) && active.amt && <p className="mt-2 text-[30px] font-bold tabular-nums leading-tight">{money(Number(active.amt) || 0)}</p>}
                 {active.msg && <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[15px] font-semibold text-[#8c2f1f]">{active.msg}</p>}
               </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
-                <h2 className="text-[24px] font-bold leading-tight">{active.bill ? "Bill not made" : "KOT not saved"}</h2>
+                <h2 className="text-[24px] font-bold leading-tight">{active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
                 <p className="mt-1 text-[17px] font-semibold">{whereOf(active)}</p>
-                <p className="mt-3 break-words text-[16px]">{active.msg || (active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
+                <p className="mt-3 break-words text-[16px]">{active.msg || (active.stl ? "The hotel computer did not settle the bill." : active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
               </section>
             ) : active.st === "lost" || active.st === "neterr" ? (
               <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
@@ -1320,6 +1494,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <p className="mt-2 text-[14.5px] text-[#5f5544]">
                   {active.st === "send"
                     ? "Going to the server."
+                    : active.stl
+                      ? "Waiting for the hotel computer to save the receipt."
                     : active.bill
                       ? "Waiting for the hotel computer to make and print the bill."
                       : "Waiting for the hotel computer to save and print it."}
@@ -1339,8 +1515,18 @@ export default function KotStaffApp({ code }: { code: string }) {
             ) : (
               <>
                 {(active?.st === "fail" || active?.st === "neterr") && (
-                  <button type="button" onClick={() => go(active.bill ? "bill" : "review")} className={`${BTN_PLAIN} mt-4`}>
-                    {active.bill ? "Back" : "Back to the order"}
+                  <button
+                    type="button"
+                    onClick={() => {
+                      // refused for the amount: the hotel sent what is really due on the bill
+                      if (active.stl && active.st === "fail" && active.tbl && Number(active.amt) > 0) {
+                        setDueFix({ o: curOutlet, no: active.tbl, amt: Number(active.amt) });
+                      }
+                      go(active.stl ? "settle" : active.bill ? "bill" : "review");
+                    }}
+                    className={`${BTN_PLAIN} mt-4`}
+                  >
+                    {active.bill || active.stl ? "Back" : "Back to the order"}
                   </button>
                 )}
                 {active && active.st !== "send" && (
@@ -1369,7 +1555,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
-                          {r.bill ? `Bill${r.amt ? " · " + money(Number(r.amt) || 0) : ""}` : `${r.n} ${r.n === 1 ? "item" : "items"}`}
+                          {r.stl
+                            ? `Settlement${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
+                            : r.bill
+                              ? `Bill${r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
+                              : `${r.n} ${r.n === 1 ? "item" : "items"}`}
                         </span>
                       </span>
                       <span
@@ -1382,11 +1572,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                         }`}
                       >
                         {r.st === "done"
-                          ? `${r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
+                          ? `${r.stl ? "Rcpt" : r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
                           : r.st === "wait" || r.st === "send"
                             ? "Waiting"
                             : r.st === "fail"
-                              ? r.bill ? "Not made" : "Not saved"
+                              ? r.stl ? "Not settled" : r.bill ? "Not made" : "Not saved"
                               : "Not delivered"}
                       </span>
                     </div>
