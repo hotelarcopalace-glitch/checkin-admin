@@ -3,7 +3,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 
 /**
- * Room Service KOT from the staff's phone: the page behind https://checkin.co.in/kot/<CODE>#s=<staff key>.
+ * Mobile KOT (room and table orders) from the staff's phone: the page behind https://checkin.co.in/kot/<CODE>#s=<staff key>.
  * A waiter picks an occupied room, picks food items and sends the order; the hotel's checkin.exe
  * takes it from the relay (lib/kot-relay.ts), saves it as a KOT, prints it in the kitchen and
  * answers with the KOT number, which is shown here.
@@ -27,14 +27,20 @@ const STATUS_EVERY_MS = 2_000;
 type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
 type Room = { no: string; name: string; pax: string };
+/** f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory. */
+type Outlet = Named & { f: string };
+/** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). */
+type Tbl = { o: string; no: string; st: number };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
 type Waiter = Named & { o: string };
-type Menu = { hotel: string; outlets: Named[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[] };
+type Menu = { hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[] };
 
 type OrderBody = {
   cid: string;
   outlet: string;
-  room: string;
+  room?: string; // a room order
+  table?: string; // or a table order
+  pax?: string; // persons at the table
   waiter: string;
   by: string;
   items: { c: string; q: number; m: string }[];
@@ -43,7 +49,12 @@ type OrderBody = {
 
 /** send = being posted, wait = with the server, neterr = the post did not get through. */
 type RecSt = "send" | "wait" | "done" | "fail" | "lost" | "neterr";
-type Rec = { cid: string; id: string; at: number; room: string; n: number; st: RecSt; kot: string; msg: string; body?: OrderBody };
+type Rec = { cid: string; id: string; at: number; room: string; tbl?: string; n: number; st: RecSt; kot: string; msg: string; body?: OrderBody };
+
+/** "Room 101" or "Table 5" of a sent order. */
+function whereOf(r: { room: string; tbl?: string }): string {
+  return r.tbl ? `Table ${r.tbl}` : `Room ${r.room}`;
+}
 
 type Line = { q: number; m: string };
 type View = "room" | "items" | "review" | "sent" | "recent" | "who";
@@ -95,7 +106,12 @@ function toMenu(raw: unknown): Menu {
       .filter((x) => x.c);
   return {
     hotel: str(s.hotel),
-    outlets: named("outlets"),
+    outlets: rowsOf(s.outlets)
+      .map((e) => ({ c: str(e[0]), n: str(e[1]), f: str(e[2]).toUpperCase() || "R" }))
+      .filter((x) => x.c),
+    tables: rowsOf(s.tables)
+      .map((e) => ({ o: str(e[0]), no: str(e[1]).toUpperCase(), st: Number(e[2]) || 0 }))
+      .filter((x) => x.o && x.no),
     groups: named("groups"),
     waiters: rowsOf(s.waiters)
       .map((e) => ({ c: str(e[0]), n: str(e[1]), o: str(e[2]) }))
@@ -157,6 +173,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [me, setMe] = useState<Named | null>(null);
   const [view, setView] = useState<View>("room");
   const [room, setRoom] = useState("");
+  const [mode, setMode] = useState<"room" | "table">("room"); // what step 1 lists
+  const [table, setTable] = useState(""); // table number, in the outlet in use
+  const [pax, setPax] = useState("");
   const [outlet, setOutlet] = useState("");
   const [cart, setCart] = useState<Record<string, Line>>({}); // item code -> line, for the outlet in use
   const [note, setNote] = useState("");
@@ -208,6 +227,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     const who = lsJson<Named>(K + ":me");
     if (who && typeof who.n === "string" && who.n && typeof who.c === "string") setMe({ c: who.c, n: who.n });
     setOutlet(lsGet(K + ":outlet") ?? "");
+    if (lsGet(K + ":mode") === "table") setMode("table");
 
     const now = Date.now();
     const old = lsJson<Rec[]>(K + ":recent");
@@ -347,7 +367,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       setRecent((list) => {
         const old = list.find((r) => r.cid === cid);
         const rec: Rec = {
-          cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room,
+          cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
           n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", body,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
@@ -377,10 +397,20 @@ export default function KotStaffApp({ code }: { code: string }) {
   );
 
   /* ---- what is on the screen ---- */
+  // which outlets take a room KOT / a table KOT (as the hotel's own KOT screen does)
+  const roomOutlets = useMemo(() => (menu ? menu.outlets.filter((o) => o.f.includes("R")) : []), [menu]);
+  const tableOutlets = useMemo(
+    () => (menu ? menu.outlets.filter((o) => o.f.includes("T") && menu.tables.some((x) => x.o === o.c)) : []),
+    [menu]
+  );
+  const hasRooms = roomOutlets.length > 0;
+  const hasTables = tableOutlets.length > 0;
+  const tblMode = hasTables && (mode === "table" || !hasRooms);
   const curOutlet = useMemo(() => {
-    if (!menu) return "";
-    return menu.outlets.some((o) => o.c === outlet) ? outlet : (menu.outlets[0]?.c ?? "");
-  }, [menu, outlet]);
+    const list = tblMode ? tableOutlets : roomOutlets;
+    return list.some((o) => o.c === outlet) ? outlet : (list[0]?.c ?? "");
+  }, [tblMode, tableOutlets, roomOutlets, outlet]);
+  const curOutletRec = menu?.outlets.find((o) => o.c === curOutlet);
 
   const outletItems = useMemo(() => (menu ? menu.items.filter((it) => it.o === curOutlet) : []), [menu, curOutlet]);
   const itemByCode = useMemo(() => new Map(outletItems.map((it) => [it.c, it])), [outletItems]);
@@ -402,6 +432,12 @@ export default function KotStaffApp({ code }: { code: string }) {
   const total = lines.reduce((a, l) => a + l.q * l.it.r, 0);
 
   const roomRec = menu?.rooms.find((r) => r.no === room);
+  const tblRec = menu?.tables.find((x) => x.o === curOutlet && x.no === table);
+  // the room / table the order is for, when it can still take a KOT
+  const target = tblMode ? (tblRec && tblRec.st !== 2 ? tblRec : undefined) : roomRec;
+  const whereNow = tblMode ? `Table ${table}` : `Room ${room}`;
+  const askPax = tblMode && !!curOutletRec?.f.includes("P");
+  const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -414,6 +450,8 @@ export default function KotStaffApp({ code }: { code: string }) {
       setCart({});
       setNote("");
       setRoom("");
+      setTable("");
+      setPax("");
       setNoteFor("");
     }
   }, [active]);
@@ -448,6 +486,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     setGrp("");
     setItemQ("");
     setNoteFor("");
+    setTable(""); // a table belongs to one outlet
     setOutlet(c);
     lsSet(K + ":outlet", c);
   };
@@ -463,7 +502,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const send = () => {
-    if (!me || !roomRec || lines.length === 0) return;
+    if (!me || !target || lines.length === 0) return;
+    if (needPax && !pax) {
+      setNotice("Enter the number of persons at the table.");
+      return;
+    }
     // stewards are per outlet: the code sent is the one this name has in the order's outlet
     const stewards = menu ? menu.waiters.filter((w) => !w.o || w.o === curOutlet) : [];
     const mine = stewards.find((w) => w.n.toLowerCase() === me.n.toLowerCase());
@@ -475,7 +518,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     }
     const base = {
       outlet: curOutlet,
-      room: roomRec.no,
+      ...(tblMode ? { table, pax: askPax ? pax : "" } : { room }),
       waiter: mine && ID_RE.test(mine.c) ? mine.c : "",
       by: asciiText(me.n, 20).trim(),
       items: lines.map((l) => ({ c: l.it.c, q: l.q, m: l.m.trim() })),
@@ -496,6 +539,8 @@ export default function KotStaffApp({ code }: { code: string }) {
     setCart({});
     setNote("");
     setRoom("");
+    setTable("");
+    setPax("");
     setRoomQ("");
     setItemQ("");
     setGrp("");
@@ -514,7 +559,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       <main className="flex min-h-dvh flex-col justify-center bg-[#f6f2ea] p-5 text-[#241d12]">
         <section className={`${CARD} mx-auto w-full max-w-md p-6 text-center`}>
           <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#b07410]">CHECKIN</p>
-          <h1 className="mt-1 text-2xl font-semibold">Room Service KOT</h1>
+          <h1 className="mt-1 text-2xl font-semibold">Mobile KOT</h1>
           <p className="mt-4 text-[16px] leading-relaxed text-[#5f5544]">
             Open this page by scanning the staff QR shown in CHECKIN (Alt+I &gt; Mobile KOT)
           </p>
@@ -531,7 +576,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       <main className="min-h-dvh bg-[#f6f2ea] text-[#241d12]">
         <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
           <div className="mx-auto max-w-xl">
-            <div className="text-[17px] font-semibold">Room Service KOT</div>
+            <div className="text-[17px] font-semibold">Mobile KOT</div>
             <div className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-white/85">
               <span aria-hidden className={`h-2.5 w-2.5 rounded-full ${dot}`} />
               {dotText}
@@ -577,8 +622,8 @@ export default function KotStaffApp({ code }: { code: string }) {
       <main className="min-h-dvh bg-[#f6f2ea] pb-10 text-[#241d12]">
         <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
           <div className="mx-auto max-w-xl">
-            <div className="truncate text-[17px] font-semibold">{menu.hotel || "Room Service KOT"}</div>
-            <div className="text-[11px] uppercase tracking-[0.14em] text-[#efb04e]">Room Service KOT</div>
+            <div className="truncate text-[17px] font-semibold">{menu.hotel || "Mobile KOT"}</div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[#efb04e]">Mobile KOT</div>
           </div>
         </div>
         <div className="mx-auto max-w-xl p-4">
@@ -663,11 +708,19 @@ export default function KotStaffApp({ code }: { code: string }) {
   const shown = found.length > MAX_ITEM_ROWS ? found.slice(0, MAX_ITEM_ROWS) : found;
 
   const recentNow = recent.filter((r) => Date.now() - r.at < RECENT_MS);
-  const canItems = !!roomRec;
-  const canReview = !!roomRec && lines.length > 0;
+  const canItems = !!target;
+  const canReview = !!target && lines.length > 0;
+  const tq = roomQ.trim().toUpperCase();
+  const tables = menu.tables.filter((x) => x.o === curOutlet && (!tq || x.no.includes(tq)));
+  const pickMode = (m: "room" | "table") => {
+    setMode(m);
+    lsSet(K + ":mode", m);
+    setRoomQ("");
+    setNotice("");
+  };
 
   const steps: { v: View; label: string; on: boolean }[] = [
-    { v: "room", label: "1 Room", on: true },
+    { v: "room", label: tblMode ? "1 Table" : "1 Room", on: true },
     { v: "items", label: "2 Items", on: canItems },
     { v: "review", label: "3 Review", on: canReview },
     { v: "recent", label: "Recent", on: true },
@@ -679,7 +732,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       <div className="sticky top-0 z-20 bg-[#1c1710] px-3 pb-2 pt-[calc(env(safe-area-inset-top)+10px)] text-white shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-2">
           <div className="min-w-0 flex-1">
-            <div className="truncate text-[16px] font-semibold leading-tight">{menu.hotel || "Room Service KOT"}</div>
+            <div className="truncate text-[16px] font-semibold leading-tight">{menu.hotel || "Mobile KOT"}</div>
             <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-white/85">
               <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
               <span className="truncate">{dotText}</span>
@@ -720,7 +773,86 @@ export default function KotStaffApp({ code }: { code: string }) {
         )}
 
         {/* ---------------- Step 1: room ---------------- */}
-        {view === "room" && (
+        {view === "room" && hasRooms && hasTables && (
+          <div role="tablist" aria-label="Room or table" className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-[#e9e1d1] p-1">
+            {(["room", "table"] as const).map((m) => (
+              <button
+                key={m}
+                type="button"
+                role="tab"
+                aria-selected={tblMode === (m === "table")}
+                onClick={() => pickMode(m)}
+                className={`rounded-lg py-2.5 text-[15px] font-semibold ${tblMode === (m === "table") ? "bg-white text-[#1c1710] shadow-sm" : "text-[#6b604d]"}`}
+              >
+                {m === "room" ? "Rooms" : "Tables"}
+              </button>
+            ))}
+          </div>
+        )}
+        {view === "room" && tblMode && (
+          <>
+            {tableOutlets.length > 1 && (
+              <div role="tablist" aria-label="Outlet" className="-mx-3 mb-3 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
+                {tableOutlets.map((o) => (
+                  <button
+                    key={o.c}
+                    type="button"
+                    role="tab"
+                    aria-selected={o.c === curOutlet}
+                    onClick={() => pickOutlet(o.c)}
+                    className={`shrink-0 whitespace-nowrap rounded-xl px-4 py-2.5 text-[14px] font-semibold ${
+                      o.c === curOutlet ? "bg-[#1c1710] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                    }`}
+                  >
+                    {o.n || o.c}
+                  </button>
+                ))}
+              </div>
+            )}
+            <input
+              type="text"
+              value={roomQ}
+              onChange={(e) => setRoomQ(asciiText(e.target.value, 20))}
+              placeholder="Table number"
+              aria-label="Search table number"
+              autoComplete="off"
+              className={INPUT}
+            />
+            {tables.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">{tq ? `No table like "${roomQ}".` : "This outlet has no tables."}</p>
+            ) : (
+              <div className="mt-3 grid grid-cols-4 gap-2">
+                {tables.slice(0, MAX_ROOM_TILES).map((x) => (
+                  <button
+                    key={x.no}
+                    type="button"
+                    disabled={x.st === 2}
+                    onClick={() => {
+                      setTable(x.no);
+                      setPax("");
+                      setNotice("");
+                      go("items");
+                    }}
+                    className={`min-w-0 rounded-xl px-1.5 py-2.5 text-center shadow-sm ring-1 ring-black/10 ${
+                      x.st === 2 ? "bg-[#ece7dc] text-[#9a917f]" : x.st === 1 ? "bg-[#fff1d1] active:bg-[#fbe5b0]" : "bg-white active:bg-[#fbf3e0]"
+                    } ${table === x.no ? "outline outline-2 outline-[#e39a1b]" : ""}`}
+                  >
+                    <div className="text-[22px] font-bold leading-none">{x.no}</div>
+                    <div className={`mt-1.5 text-[11px] font-medium ${x.st === 1 ? "text-[#9a5b00]" : "text-[#8a7f6b]"}`}>
+                      {x.st === 2 ? "Bill pending" : x.st === 1 ? "Running" : "Free"}
+                    </div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {tables.length > MAX_ROOM_TILES && (
+              <p className="mt-3 text-center text-[13px] text-[#7a6f5c]">
+                Showing {MAX_ROOM_TILES} of {tables.length} tables. Type the table number to find the others.
+              </p>
+            )}
+          </>
+        )}
+        {view === "room" && !tblMode && (
           <>
             <input
               type="text"
@@ -767,27 +899,31 @@ export default function KotStaffApp({ code }: { code: string }) {
         )}
 
         {/* ---------------- Step 2: items ---------------- */}
-        {view === "items" && !roomRec && (
+        {view === "items" && !target && (
           <section className={`${CARD} text-center`}>
             <p role="alert" className="text-[15px] font-medium text-red-800">
-              Room {room} is not in the hotel&apos;s occupied rooms any more.
+              {tblMode
+                ? `${whereNow} cannot take a KOT now (its bill is not settled, or it is no longer in the list).`
+                : `${whereNow} is not in the hotel's occupied rooms any more.`}
             </p>
             <button type="button" onClick={() => go("room")} className={`${BTN_GOLD} mt-4`}>
-              Choose the room
+              {tblMode ? "Choose the table" : "Choose the room"}
             </button>
           </section>
         )}
-        {view === "items" && roomRec && (
+        {view === "items" && target && (
           <>
             <button type="button" onClick={() => go("room")} className="flex w-full items-center gap-2 rounded-xl bg-[#fff6e3] px-3 py-2 text-left active:bg-[#fbecc9]">
-              <span className="text-[17px] font-bold">Room {roomRec.no}</span>
-              <span className="min-w-0 flex-1 truncate text-[13px] text-[#7a5410]">{roomRec.name}</span>
+              <span className="text-[17px] font-bold">{whereNow}</span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-[#7a5410]">
+                {tblMode ? `${curOutletRec?.n || curOutlet}${tblRec?.st === 1 ? " · running" : ""}` : roomRec?.name}
+              </span>
               <span className="shrink-0 text-[12.5px] font-medium text-[#8a5a0a] underline">Change</span>
             </button>
 
-            {menu.outlets.length > 1 && (
+            {!tblMode && roomOutlets.length > 1 && (
               <div role="tablist" aria-label="Outlet" className="-mx-3 mt-3 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
-                {menu.outlets.map((o) => (
+                {roomOutlets.map((o) => (
                   <button
                     key={o.c}
                     type="button"
@@ -955,9 +1091,20 @@ export default function KotStaffApp({ code }: { code: string }) {
         {view === "review" && (
           <>
             <section className={`${CARD} text-center`}>
-              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Check the room</div>
-              <div className="mt-1 text-[34px] font-bold leading-tight">Room {room}</div>
-              {roomRec ? (
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">{tblMode ? "Check the table" : "Check the room"}</div>
+              <div className="mt-1 text-[34px] font-bold leading-tight">{whereNow}</div>
+              {tblMode ? (
+                target ? (
+                  <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">
+                    {curOutletRec?.n || curOutlet}
+                    {tblRec?.st === 1 ? <span className="text-[13px] font-normal text-[#8a7f6b]"> &nbsp;KOT running</span> : null}
+                  </div>
+                ) : (
+                  <div role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
+                    This table cannot take a KOT now. Choose the table again.
+                  </div>
+                )
+              ) : roomRec ? (
                 <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">
                   {roomRec.name || "-"}
                   {roomRec.pax ? <span className="text-[13px] font-normal text-[#8a7f6b]"> &nbsp;Pax {roomRec.pax}</span> : null}
@@ -998,6 +1145,24 @@ export default function KotStaffApp({ code }: { code: string }) {
               </p>
             )}
 
+            {askPax && (
+              <>
+                <label htmlFor="kot-pax" className="mt-4 block text-sm font-medium text-[#5f5544]">
+                  Persons at the table (PAX){needPax ? "" : tblRec?.st === 1 ? " (blank = as before)" : " (optional)"}
+                </label>
+                <input
+                  id="kot-pax"
+                  type="text"
+                  inputMode="numeric"
+                  value={pax}
+                  onChange={(e) => setPax(e.target.value.replace(/[^0-9]/g, "").slice(0, 3))}
+                  placeholder="e.g. 4"
+                  autoComplete="off"
+                  className={`${INPUT} mt-1`}
+                />
+              </>
+            )}
+
             <label htmlFor="kot-note" className="mt-4 block text-sm font-medium text-[#5f5544]">
               Note for the kitchen (optional)
             </label>
@@ -1017,7 +1182,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               </div>
             )}
 
-            <button type="button" disabled={!roomRec || lines.length === 0} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+            <button type="button" disabled={!target || lines.length === 0} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
               Send KOT
             </button>
             <button type="button" onClick={() => go("items")} className={`${BTN_PLAIN} mt-3`}>
@@ -1039,19 +1204,19 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">KOT No. {active.kot || "-"} saved</h2>
-                <p className="mt-1 text-[19px] font-semibold">Room {active.room}</p>
+                <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
                 {active.msg && <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[15px] font-semibold text-[#8c2f1f]">{active.msg}</p>}
               </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
                 <h2 className="text-[24px] font-bold leading-tight">KOT not saved</h2>
-                <p className="mt-1 text-[17px] font-semibold">Room {active.room}</p>
+                <p className="mt-1 text-[17px] font-semibold">{whereOf(active)}</p>
                 <p className="mt-3 break-words text-[16px]">{active.msg || "The hotel computer refused the order."}</p>
               </section>
             ) : active.st === "lost" || active.st === "neterr" ? (
               <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
                 <h2 className="text-[22px] font-bold leading-tight text-red-700">Not delivered. Send again</h2>
-                <p className="mt-1 text-[16px] font-semibold">Room {active.room}</p>
+                <p className="mt-1 text-[16px] font-semibold">{whereOf(active)}</p>
                 <p className="mt-2 text-[14.5px] text-[#5f5544]">
                   {active.st === "neterr"
                     ? active.msg || "The order did not reach the server. Check the internet on this phone."
@@ -1067,7 +1232,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               <section className={`${CARD} p-6 text-center`}>
                 <div aria-hidden className="mx-auto h-12 w-12 animate-spin rounded-full border-4 border-[#f1e9d8] border-t-[#ef9f27]" />
                 <h2 className="mt-4 text-[22px] font-bold">Sending ...</h2>
-                <p className="mt-1 text-[16px] font-semibold">Room {active.room}</p>
+                <p className="mt-1 text-[16px] font-semibold">{whereOf(active)}</p>
                 <p className="mt-2 text-[14.5px] text-[#5f5544]">
                   {active.st === "send" ? "Going to the server." : "Waiting for the hotel computer to save and print it."}
                 </p>
@@ -1114,7 +1279,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     <div className="flex items-center gap-3">
                       <span className="shrink-0 whitespace-nowrap text-[12.5px] tabular-nums text-[#7a6f5c]">{clock(r.at)}</span>
                       <span className="min-w-0 flex-1">
-                        <span className="block text-[16px] font-bold">Room {r.room}</span>
+                        <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
                           {r.n} {r.n === 1 ? "item" : "items"}
                         </span>

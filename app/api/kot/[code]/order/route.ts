@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
  * Room Service KOT relay (lib/kot-relay.ts): a waiter's phone sends an order.
  *
  * POST /api/kot/<code>/order   header X-Staff-Key
- *        {"cid":"<16-40 of A-Za-z0-9->","outlet":"..","room":"..","waiter":"..","by":"..",
+ *        {"cid":"<16-40 of A-Za-z0-9->","outlet":"..","room":".." OR "table":".." (+ "pax":"4"),"waiter":"..","by":"..",
  *         "items":[{"c":"<item code>","q":1..99,"m":"remark"}],"note":".."}
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.

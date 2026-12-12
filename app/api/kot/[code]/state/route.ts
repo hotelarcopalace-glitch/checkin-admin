@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
  *
  * PUT /api/kot/<code>/state   from checkin.exe, header X-Hotel-Key. Body (at most 1 MB, ASCII):
  *        {"v":1,"hotel":"..","wdate":"YYYYMMDD","outlets":[[code,name]],"groups":[[code,name]],
- *         "items":[[outlet,code,name,rate,group]],"rooms":[[room,guest,pax]],"waiters":[[code,name,outlet]]}
+ *         "items":[[outlet,code,name,rate,group]],"rooms":[[room,guest,pax]],"waiters":[[code,name,outlet]],
+ *         "tables":[[outlet,table,0|1|2]]}   (outlets may carry a third value: flags R T P Q)
  *                                                                     -> {"ok":true}
  * GET /api/kot/<code>/state?h=<hash>   from a phone, header X-Staff-Key
  *        -> {"ok":true,"online":bool,"hash":"..","state":{...}}   state only when h is not the

@@ -81,7 +81,9 @@ export type KotItem = { c: string; q: number; m: string };
 export type KotOrderIn = {
   cid: string;
   outlet: string;
-  room: string;
+  room: string; // a room order: the room number, and table is ""
+  table: string; // a table order: the table number, and room is ""
+  pax: string; // persons at the table (digits, "" = not given); always "" for a room
   waiter: string;
   by: string;
   items: KotItem[];
@@ -99,6 +101,7 @@ type Hotel = {
   hash: string;
   outlets: Set<string>;
   rooms: Set<string>;
+  tables: Set<string>; // "<outlet>\n<table no>"
   items: Set<string>; // "<outlet>\n<item code>"
   pending: Map<string, Pending>;
   finished: Map<string, Finished>;
@@ -119,6 +122,7 @@ const ASCII_RE = /^[\x20-\x7E]*$/;
  */
 const KOT_ID_RE = /^[A-Za-z0-9]{1,8}$/;
 const KOT_ROOM_RE = /^[A-Za-z0-9]{1,4}$/;
+const KOT_TABLE_RE = /^[A-Za-z0-9]{1,3}$/;
 
 /** Printable ASCII only (checkin.exe is a text-mode program), single spaces, trimmed. */
 function clean(v: unknown, max: number): string | null {
@@ -143,8 +147,16 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (typeof r.cid !== "string" || !/^[A-Za-z0-9-]{16,40}$/.test(r.cid)) return "Bad order id";
   const outlet = clean(r.outlet, 8);
   if (!outlet || !KOT_ID_RE.test(outlet)) return "Bad outlet";
+  // a room OR a table, never both
   const room = clean(r.room, 4);
-  if (!room || !KOT_ROOM_RE.test(room)) return "Bad room number";
+  const table = clean(r.table, 3);
+  if (room === null || table === null) return "Bad room / table number";
+  if (!room === !table) return "Choose a room or a table";
+  if (room && !KOT_ROOM_RE.test(room)) return "Bad room number";
+  if (table && !KOT_TABLE_RE.test(table)) return "Bad table number";
+  const paxIn = clean(r.pax, 3);
+  if (paxIn === null || (paxIn !== "" && !/^[0-9]{1,3}$/.test(paxIn))) return "Bad number of persons";
+  const pax = table ? paxIn : "";
   const waiter = clean(r.waiter, 8);
   if (waiter === null || (waiter !== "" && !KOT_ID_RE.test(waiter))) return "Bad waiter";
   const by = cleanText(r.by, 20);
@@ -163,18 +175,19 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     if (m === null) return `Item ${i + 1}: the remark is too long or has letters other than English`;
     items.push({ c, q: it.q, m });
   }
-  return { cid: r.cid, outlet, room, waiter, by, items, note };
+  return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax, waiter, by, items, note };
 }
 
 const STATE_LISTS: [name: string, max: number, min: number][] = [
-  ["outlets", 20, 2], // [code, name]
+  ["outlets", 20, 2], // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
   ["rooms", 1500, 1], // [room no, guest name, pax]
+  ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled]
   ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
 ];
 
-type StateSets = { outlets: Set<string>; rooms: Set<string>; items: Set<string> };
+type StateSets = { outlets: Set<string>; rooms: Set<string>; tables: Set<string>; items: Set<string> };
 
 function cell(v: unknown): string {
   return String(v).trim();
@@ -208,6 +221,7 @@ function checkState(s: Record<string, unknown>): StateSets | string {
   return {
     outlets: new Set(col("outlets").map((e) => cell(e[0]))),
     rooms: new Set(col("rooms").map((e) => cell(e[0]))),
+    tables: new Set(col("tables").map((e) => cell(e[0]) + "\n" + cell(e[1]).toUpperCase())),
     items: new Set(col("items").map((e) => cell(e[0]) + "\n" + cell(e[1]))),
   };
 }
@@ -224,6 +238,7 @@ function dropState(h: Hotel) {
   h.stateAt = 0;
   h.outlets = new Set();
   h.rooms = new Set();
+  h.tables = new Set();
   h.items = new Set();
 }
 
@@ -298,7 +313,7 @@ function hotel(code: string, now: number): Hotel {
   if (!h) {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
-      outlets: new Set(), rooms: new Set(), items: new Set(),
+      outlets: new Set(), rooms: new Set(), tables: new Set(), items: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
     };
     store.set(code, h);
@@ -326,6 +341,7 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.hash = createHash("sha256").update(text, "latin1").digest("hex").slice(0, 16);
   h.outlets = sets.outlets;
   h.rooms = sets.rooms;
+  h.tables = sets.tables;
   h.items = sets.items;
   h.lastSeen = now;
   guard(h);
@@ -345,7 +361,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
   for (const o of h.pending.values()) {
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
-      outlet: o.outlet, room: o.room, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
+      outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
     });
   }
   return { needState: h.state === null, orders };
@@ -443,7 +459,11 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
 
   if (h.state !== null) {
     if (!h.outlets.has(o.outlet)) return { error: "This outlet is not in the hotel's list now. Reload the page.", status: 422 };
-    if (!h.rooms.has(o.room)) return { error: `Room ${o.room} is not in the hotel's occupied rooms now.`, status: 422 };
+    if (o.table) {
+      if (!h.tables.has(o.outlet + "\n" + o.table)) return { error: `Table ${o.table} is not in this outlet's tables now.`, status: 422 };
+    } else if (!h.rooms.has(o.room)) {
+      return { error: `Room ${o.room} is not in the hotel's occupied rooms now.`, status: 422 };
+    }
     for (const it of o.items) {
       if (!h.items.has(o.outlet + "\n" + it.c)) {
         return { error: `Item ${it.c} is not on this outlet's menu now. Take it out and send again.`, status: 422 };

@@ -1,7 +1,7 @@
 import KotStaffApp from "@/components/KotStaffApp";
 
 /**
- * Room Service KOT from the staff's phone: https://checkin.co.in/kot/<CODE>#s=<staff key>.
+ * Mobile KOT (room and table orders) from the staff's phone: https://checkin.co.in/kot/<CODE>#s=<staff key>.
  * A waiter picks an occupied room and food items and sends the order; the hotel's checkin.exe
  * takes it from /api/kot/<code>/... (lib/kot-relay.ts), saves it as a KOT and prints it in the
  * kitchen. The page itself is components/KotStaffApp.tsx.
