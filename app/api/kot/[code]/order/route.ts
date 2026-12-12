@@ -18,6 +18,8 @@ export const dynamic = "force-dynamic";
  *         Room Credit: "pm":"5","pc":"","croom":"<occupied room whose account takes the bill>"
  *         B.T.C.: "pm":"4","pc":"<account code from state.btc>"
  *         Cheque / DD: "pm":"2","pc":"","chq":"<its number>"
+ *         with an allowance: "allow":"<Rs. taken off what is due>" (outlet flag L, up to state.amax)
+ *   a bill may carry "disc":"<discount %>" (outlet flag E, up to state.dmax)
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.
  */
