@@ -45,7 +45,7 @@ type Pay = { k: string; c: string; n: string };
 /** An account a bill can be billed to (B.T.C.): its code as the hotel sent it, and its name. */
 type Btc = { c: string; n: string };
 type Menu = {
-  hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[];
+  hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[]; hc: Btc[];
   dmax: number; // highest discount % a phone may put on a bill (0 = none)
   amax: number; // highest allowance (Rs.) a phone may give in a settlement (0 = none)
 };
@@ -66,6 +66,7 @@ type OrderBody = {
   recv?: string; // settle: the amount taken now, when it is a part payment ("" = all of it)
   croom?: string; // settle by Room Credit (pm "5"): the room whose account takes the bill; a table's complimentary KOT: the room it is for
   compl?: boolean; // a KOT: true = complimentary (not billed)
+  hc?: string; // a table's KOT: House Consumption (staff / owner food, not billed) in this name's code
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
@@ -83,6 +84,7 @@ type Rec = {
   stl?: boolean; pmn?: string; // a settlement, and the payment mode's name
   bal?: string; // a part payment: what stays due on the bill after it
   cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
+  hcn?: string; // a House Consumption KOT: the name it was made in
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
@@ -157,6 +159,10 @@ function toMenu(raw: unknown): Menu {
     dmax: typeof s.dmax === "number" && s.dmax > 0 ? s.dmax : 0,
     amax: typeof s.amax === "number" && s.amax > 0 ? s.amax : 0,
     btc: rowsOf(s.btc)
+      .map((e) => ({ c: str(e[0]).toUpperCase(), n: str(e[1]) }))
+      .filter((x) => /^[0-9A-F]{4}$/.test(x.c) && x.n),
+    // the names (staff / owner) a House Consumption KOT may be made in
+    hc: rowsOf(s.hc)
       .map((e) => ({ c: str(e[0]).toUpperCase(), n: str(e[1]) }))
       .filter((x) => /^[0-9A-F]{4}$/.test(x.c) && x.n),
     groups: named("groups"),
@@ -245,6 +251,10 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [cmpOn, setCmpOn] = useState(false);
   const [cmpRoom, setCmpRoom] = useState("");
   const [cmpQ, setCmpQ] = useState("");
+  // a House Consumption KOT (a table's): asked for on Review, in a name of the hotel's list
+  const [hcOn, setHcOn] = useState(false);
+  const [hcCode, setHcCode] = useState("");
+  const [hcQ, setHcQ] = useState("");
   // B.T.C. (payKey "4"): the account the bill is billed to
   const [btcCode, setBtcCode] = useState("");
   const [btcQ, setBtcQ] = useState("");
@@ -441,7 +451,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         const rec: Rec = {
           cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
           n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
-          stl: body.settle || undefined, pmn: old?.pmn,
+          stl: body.settle || undefined, pmn: old?.pmn, hcn: body.hc ? old?.hcn ?? "House" : undefined,
           cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
@@ -516,6 +526,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   const cmpRec = cmpOn && cmpOk && tblMode ? menu?.rooms.find((r) => r.no === cmpRoom) : undefined;
   const isCmp = cmpOn && cmpOk && (!tblMode || !!cmpRec);
   const cmpBad = cmpOn && cmpOk && !isCmp;
+  // a House Consumption KOT only on a table, where the hotel lets a phone make one, in a name of its list
+  const hcOk = tblMode && !!curOutletRec?.f.includes("H") && (menu?.hc.length ?? 0) > 0;
+  const hcRec = hcOn && hcOk && !cmpOn ? menu?.hc.find((x) => x.c === hcCode) : undefined;
+  const isHc = !!hcRec;
+  const hcBad = hcOn && hcOk && !cmpOn && !isHc;
   const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
   // the hotel lets a phone make this table's bill, and the table has KOTs on it
   const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
@@ -587,6 +602,9 @@ export default function KotStaffApp({ code }: { code: string }) {
     setCmpOn(false);
     setCmpRoom("");
     setCmpQ("");
+    setHcOn(false);
+    setHcCode("");
+    setHcQ("");
   }, [room, table, curOutlet]);
 
   const go = useCallback((v: View) => {
@@ -635,7 +653,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const send = () => {
-    if (!me || !target || lines.length === 0 || cmpBad) return;
+    if (!me || !target || lines.length === 0 || cmpBad || hcBad) return;
     if (needPax && !pax) {
       setNotice("Enter the number of persons at the table.");
       return;
@@ -657,6 +675,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       items: lines.map((l) => ({ c: l.it.c, q: l.q, m: l.m.trim() })),
       note: note.trim(),
       ...(isCmp ? { compl: true, ...(tblMode && cmpRec ? { croom: cmpRec.no } : {}) } : {}),
+      ...(hcRec ? { hc: hcRec.c } : {}),
     };
     // the same order pressed again (after a network error) keeps its id, so it cannot print twice
     const sig = JSON.stringify(base);
@@ -666,6 +685,10 @@ export default function KotStaffApp({ code }: { code: string }) {
     setActiveCid(cid);
     go("sent");
     void post({ cid, ...base });
+    if (hcRec) {
+      const hcn = hcRec.n;
+      setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, hcn } : r)));
+    }
   };
 
   const sendBill = () => {
@@ -1416,7 +1439,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               className={`${INPUT} mt-1`}
             />
 
-            {cmpOk && !cmpOn && (
+            {cmpOk && !cmpOn && !hcOn && (
               <div className="mt-4 text-center">
                 <button
                   type="button"
@@ -1499,6 +1522,80 @@ export default function KotStaffApp({ code }: { code: string }) {
                 </button>
               </section>
             )}
+            {hcOk && !hcOn && !cmpOn && (
+              <div className="mt-3 text-center">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHcOn(true);
+                    setHcCode("");
+                    setHcQ("");
+                  }}
+                  className="text-[14.5px] font-semibold text-[#8a5a0a] underline underline-offset-4"
+                >
+                  Make this a House Consumption KOT
+                </button>
+              </div>
+            )}
+            {hcOk && hcOn && !cmpOn && menu && (
+              <section className="mt-4 rounded-2xl bg-[#fff6e3] p-4 ring-1 ring-[#e9c46a]">
+                <div className="text-[17px] font-bold text-[#7a5410]">House Consumption KOT</div>
+                <p className="mt-0.5 text-[13.5px] text-[#7a5410]">Staff / owner food. These items will not be billed.</p>
+                <div className="mt-3 text-[13px] font-medium text-[#5f5544]">In whose name? (compulsory)</div>
+                {hcRec && (
+                  <div className="mt-2 rounded-xl bg-[#e9f6ed] px-3 py-2.5">
+                    <div className="break-words text-[19px] font-bold leading-tight text-[#1d6b3a]">{hcRec.n}</div>
+                  </div>
+                )}
+                {menu.hc.length > 9 && (
+                  <input
+                    type="text"
+                    value={hcQ}
+                    onChange={(e) => setHcQ(asciiText(e.target.value, 20))}
+                    placeholder="Search name"
+                    aria-label="Search name for the House Consumption KOT"
+                    autoComplete="off"
+                    className={`${INPUT} mt-2`}
+                  />
+                )}
+                {(() => {
+                  const q = hcQ.trim().toLowerCase();
+                  const list = q ? menu.hc.filter((x) => x.n.toLowerCase().includes(q)) : menu.hc;
+                  if (list.length === 0) return <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No name like &quot;{hcQ}&quot;.</p>;
+                  return (
+                    <div className="mt-2 grid max-h-[300px] grid-cols-2 gap-2 overflow-y-auto pb-1">
+                      {list.slice(0, MAX_ROOM_TILES).map((x) => (
+                        <button
+                          key={x.c}
+                          type="button"
+                          aria-pressed={hcCode === x.c}
+                          onClick={() => {
+                            setHcCode(x.c);
+                            setNotice("");
+                          }}
+                          className={`min-w-0 break-words rounded-xl px-3 py-3 text-left text-[15.5px] font-semibold shadow-sm ring-1 ${
+                            hcCode === x.c ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                          }`}
+                        >
+                          {x.n}
+                        </button>
+                      ))}
+                    </div>
+                  );
+                })()}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHcOn(false);
+                    setHcCode("");
+                    setHcQ("");
+                  }}
+                  className="mt-3 text-[13.5px] font-medium text-[#5f5544] underline underline-offset-4"
+                >
+                  Not House Consumption
+                </button>
+              </section>
+            )}
 
             {!online && (
               <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
@@ -1506,8 +1603,16 @@ export default function KotStaffApp({ code }: { code: string }) {
               </div>
             )}
 
-            <button type="button" disabled={!target || lines.length === 0 || cmpBad} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              {cmpBad ? "Choose the room" : isCmp ? `Send complimentary KOT${cmpRec ? ` — Room ${cmpRec.no}` : ""}` : "Send KOT"}
+            <button type="button" disabled={!target || lines.length === 0 || cmpBad || hcBad} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {cmpBad
+                ? "Choose the room"
+                : hcBad
+                  ? "Choose the name"
+                  : isCmp
+                    ? `Send complimentary KOT${cmpRec ? ` — Room ${cmpRec.no}` : ""}`
+                    : isHc && hcRec
+                      ? `Send House Consumption KOT — ${hcRec.n}`
+                      : "Send KOT"}
             </button>
             <button type="button" onClick={() => go("items")} className={`${BTN_PLAIN} mt-3`}>
               Back
@@ -1990,12 +2095,13 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">
-                  {active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : ""}KOT No. ${active.kot || "-"} saved`}
+                  {active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : active.hcn ? "House Consumption " : ""}KOT No. ${active.kot || "-"} saved`}
                 </h2>
                 <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
                 {active.cmp && !active.bill && !active.stl && (
                   <p className="mt-1 text-[16px] font-medium">{active.cmp === "yes" ? "Not billed" : `Not billed · for ${active.cmp}`}</p>
                 )}
+                {active.hcn && !active.bill && !active.stl && <p className="mt-1 text-[16px] font-medium">Not billed · {active.hcn}</p>}
                 {active.stl && (
                   <p className="mt-1 text-[16px] font-medium">
                     Receipt No. {active.kot || "-"}
@@ -2114,7 +2220,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                             ? `${r.bal ? "Part payment" : "Settlement"}${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
                             : r.bill
                               ? `Bill${r.pmn ? " · " + r.pmn : ""}${r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
-                              : `${r.cmp ? "Complimentary" + (r.cmp === "yes" ? "" : " for " + r.cmp) + " · " : ""}${r.n} ${r.n === 1 ? "item" : "items"}`}
+                              : `${r.cmp ? "Complimentary" + (r.cmp === "yes" ? "" : " for " + r.cmp) + " · " : r.hcn ? "House Consumption " + r.hcn + " · " : ""}${r.n} ${r.n === 1 ? "item" : "items"}`}
                         </span>
                       </span>
                       <span
