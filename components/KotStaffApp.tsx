@@ -1824,7 +1824,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="flex items-baseline gap-2">
                         <span className="text-[17px] font-bold">KOT {k.no}</span>
                         {k.tm && <span className={`text-[12.5px] ${sftKot === k.no ? "text-white/85" : "text-[#7a6f5c]"}`}>{k.tm}</span>}
-                        <span className="ml-auto text-[14px] font-semibold tabular-nums">{money(k.amt)}</span>
+                        {k.amt > 0 && <span className="ml-auto text-[14px] font-semibold tabular-nums">{money(k.amt)}</span>}
                       </span>
                       {k.it && <span className={`mt-0.5 block break-words text-[12.5px] leading-snug ${sftKot === k.no ? "text-white/85" : "text-[#5f5544]"}`}>{k.it}</span>}
                     </button>
