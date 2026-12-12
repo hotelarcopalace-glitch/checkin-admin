@@ -13,7 +13,8 @@ export const dynamic = "force-dynamic";
  *         "items":[{"c":"<item code>","q":1..99,"m":"remark"}],"note":".."}
  *   or, to make the bill of a running table:  {"cid":"..","outlet":"..","table":"..","bill":true,"by":".."}
  *   or, to settle the bill made for a table:  {"cid":"..","outlet":"..","table":"..","settle":true,"pm":"1|3|6|7",
- *         "pc":"<mode code from state.pay>","txn":"..","rrn":"..","amt":"<amount due shown>","by":".."}
+ *         "pc":"<mode code from state.pay>","txn":"..","rrn":"..","amt":"<amount due shown>",
+ *         "recv":"<amount taken now, when less than amt: a part payment>","by":".."}
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.
  */
