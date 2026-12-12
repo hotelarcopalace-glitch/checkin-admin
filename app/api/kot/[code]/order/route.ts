@@ -16,6 +16,7 @@ export const dynamic = "force-dynamic";
  *         "pc":"<mode code from state.pay>","txn":"..","rrn":"..","amt":"<amount due shown>",
  *         "recv":"<amount taken now, when less than amt: a part payment>","by":".."}
  *         Room Credit: "pm":"5","pc":"","croom":"<occupied room whose account takes the bill>"
+ *         B.T.C.: "pm":"4","pc":"<account code from state.btc>"
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.
  */

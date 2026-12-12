@@ -18,6 +18,7 @@ const SKEY_RE = /^[A-HJ-NP-Z2-9]{16}$/;
 const ID_RE = /^[A-Za-z0-9]{1,8}$/;
 const MAX_ITEM_ROWS = 150; // rows drawn at one time; the menu can have thousands
 const MAX_ROOM_TILES = 240;
+const MAX_BTC_ROWS = 40; // accounts shown at once in the B.T.C. picker; the search finds the rest
 const MAX_LINES = 40;
 const RECENT_MAX = 30;
 const RECENT_MS = 12 * 60 * 60 * 1000;
@@ -30,7 +31,8 @@ type Room = { no: string; name: string; pax: string };
 /**
  * f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone,
  * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement, A a settlement may be a part payment,
- * C a settlement may be Room Credit (the bill goes to an occupied room's account).
+ * C a settlement may be Room Credit (the bill goes to an occupied room's account),
+ * D a settlement may be B.T.C. (the bill goes to a company's / client's account from state.btc).
  */
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
@@ -39,7 +41,11 @@ type Tbl = { o: string; no: string; st: number; amt: number };
 type Waiter = Named & { o: string };
 /** A payment mode a bill can be settled in from the phone. k: "1" cash, "3" card, "6" bank transfer (or the hotel's own mode), "7" e-wallet. */
 type Pay = { k: string; c: string; n: string };
-type Menu = { hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[] };
+/** An account a bill can be billed to (B.T.C.): its code as the hotel sent it, and its name. */
+type Btc = { c: string; n: string };
+type Menu = {
+  hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[];
+};
 
 type OrderBody = {
   cid: string;
@@ -140,6 +146,9 @@ function toMenu(raw: unknown): Menu {
     pay: rowsOf(s.pay)
       .map((e) => ({ k: str(e[0]), c: str(e[1]).toUpperCase(), n: str(e[2]) }))
       .filter((x) => /^[1367]$/.test(x.k) && x.n),
+    btc: rowsOf(s.btc)
+      .map((e) => ({ c: str(e[0]).toUpperCase(), n: str(e[1]) }))
+      .filter((x) => /^[0-9A-F]{4}$/.test(x.c) && x.n),
     groups: named("groups"),
     waiters: rowsOf(s.waiters)
       .map((e) => ({ c: str(e[0]), n: str(e[1]), o: str(e[2]) }))
@@ -216,6 +225,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   // Room Credit (payKey "5"): the occupied room whose account takes the bill
   const [crRoom, setCrRoom] = useState("");
   const [crQ, setCrQ] = useState("");
+  // B.T.C. (payKey "4"): the account the bill is billed to
+  const [btcCode, setBtcCode] = useState("");
+  const [btcQ, setBtcQ] = useState("");
   const [outlet, setOutlet] = useState("");
   const [cart, setCart] = useState<Record<string, Line>>({}); // item code -> line, for the outlet in use
   const [note, setNote] = useState("");
@@ -499,9 +511,16 @@ export default function KotStaffApp({ code }: { code: string }) {
   const rcOk = canSettle && !!curOutletRec?.f.includes("C") && (menu?.rooms.length ?? 0) > 0;
   const isRc = rcOk && payKey === "5";
   const rcRec = isRc ? menu?.rooms.find((r) => r.no === crRoom) : undefined;
+  // B.T.C. where the hotel sent accounts a phone may bill to
+  const btcOk = canSettle && !!curOutletRec?.f.includes("D") && (menu?.btc.length ?? 0) > 0;
+  const isBtc = btcOk && payKey === "4";
+  const btcRec = isBtc ? menu?.btc.find((a) => a.c === btcCode) : undefined;
   const stlReady =
     canSettle && due > 0 && !partBad &&
-    (isRc ? !!rcRec : !!payRec && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== "")));
+    (isRc ? !!rcRec : isBtc ? !!btcRec : !!payRec && (payRec.k === "1" || !txnMust || (txn.trim() !== "" && rrn.trim() !== "")));
+  // what stays with the cashier, for the notes under the payment modes
+  const counterList = ["Discount / allowance", "cheque", ...(btcOk ? [] : ["credit to a company (B.T.C.)"]), ...(rcOk ? [] : ["credit to a room"])];
+  const counterTxt = `${counterList.slice(0, -1).join(", ")} or ${counterList[counterList.length - 1]}`;
   const active = recent.find((r) => r.cid === activeCid);
 
   // the order got its answer: the next Send is a new order with a new id
@@ -612,11 +631,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const sendSettle = () => {
-    if (!me || !stlReady || (isRc ? !rcRec : !payRec)) return;
-    const cash = isRc || payRec?.k === "1"; // no Transaction ID / RRN
-    const label = isRc ? `Room Credit ${rcRec!.no}` : payLabel(payRec!);
+    if (!me || !stlReady || (isRc ? !rcRec : isBtc ? !btcRec : !payRec)) return;
+    const cash = isRc || isBtc || payRec?.k === "1"; // no Transaction ID / RRN
+    const label = isRc ? `Room Credit ${rcRec!.no}` : isBtc ? `B.T.C. ${btcRec!.n}` : payLabel(payRec!);
     const base = {
-      outlet: curOutlet, table, settle: true, pm: isRc ? "5" : payRec!.k, pc: isRc ? "" : payRec!.c,
+      outlet: curOutlet, table, settle: true, pm: isRc ? "5" : isBtc ? "4" : payRec!.k, pc: isRc ? "" : isBtc ? btcRec!.c : payRec!.c,
       txn: cash ? "" : asciiText(txn, 16).trim(), rrn: cash ? "" : asciiText(rrn, 12).trim(), amt: due.toFixed(2),
       recv: isPart ? partN.toFixed(2) : "", croom: isRc ? rcRec!.no : "",
       waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
@@ -645,6 +664,8 @@ export default function KotStaffApp({ code }: { code: string }) {
     setPart("");
     setCrRoom("");
     setCrQ("");
+    setBtcCode("");
+    setBtcQ("");
     setDueFix(amt > 0 ? { o: curOutlet, no: tbl, amt } : null);
     setNotice("");
     go("settle");
@@ -956,6 +977,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                         setPart("");
                         setCrRoom("");
                         setCrQ("");
+                        setBtcCode("");
+                        setBtcQ("");
                         setDueFix(null);
                         go("settle");
                         return;
@@ -1501,7 +1524,77 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="block break-words text-[16px] font-bold leading-tight">Room Credit</span>
                     </button>
                   )}
+                  {btcOk && (
+                    <button
+                      type="button"
+                      aria-pressed={isBtc}
+                      onClick={() => {
+                        setPayKey("4");
+                        setNotice("");
+                      }}
+                      className={`min-w-0 rounded-xl px-2 py-3 text-center shadow-sm ring-1 ${
+                        isBtc ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                      }`}
+                    >
+                      <span className={`block text-[11px] font-medium ${isBtc ? "text-white/80" : "text-[#8a7f6b]"}`}>To a company</span>
+                      <span className="block break-words text-[16px] font-bold leading-tight">B.T.C.</span>
+                    </button>
+                  )}
                 </div>
+
+                {isBtc && menu && (
+                  <div className="mt-3">
+                    <h3 className="text-[15px] font-semibold">Bill to which account?</h3>
+                    {btcRec && (
+                      <div className="mt-2 rounded-xl bg-[#e9f6ed] px-3 py-2.5">
+                        <div className="text-[12.5px] text-[#1d6b3a]">B.T.C. account</div>
+                        <div className="break-words text-[18px] font-bold leading-tight">{btcRec.n}</div>
+                      </div>
+                    )}
+                    <input
+                      type="text"
+                      value={btcQ}
+                      onChange={(e) => setBtcQ(asciiText(e.target.value, 30))}
+                      placeholder="Type the account name"
+                      aria-label="Search account for B.T.C."
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      className={`${INPUT} mt-2`}
+                    />
+                    {(() => {
+                      const q = btcQ.trim().toLowerCase();
+                      const list = q ? menu.btc.filter((a) => a.n.toLowerCase().includes(q)) : menu.btc;
+                      if (list.length === 0) return <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No account like &quot;{btcQ}&quot;.</p>;
+                      return (
+                        <>
+                          <div className="mt-2 max-h-[300px] space-y-1.5 overflow-y-auto pb-1">
+                            {list.slice(0, MAX_BTC_ROWS).map((a) => (
+                              <button
+                                key={a.c}
+                                type="button"
+                                aria-pressed={btcCode === a.c}
+                                onClick={() => {
+                                  setBtcCode(a.c);
+                                  setNotice("");
+                                }}
+                                className={`block w-full min-w-0 break-words rounded-xl px-3 py-2.5 text-left text-[15.5px] font-semibold shadow-sm ring-1 ${
+                                  btcCode === a.c ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                                }`}
+                              >
+                                {a.n}
+                              </button>
+                            ))}
+                          </div>
+                          {list.length > MAX_BTC_ROWS && (
+                            <p className="mt-1.5 text-[13px] text-[#7a6f5c]">
+                              Showing {MAX_BTC_ROWS} of {list.length} accounts — type the name to find the others.
+                            </p>
+                          )}
+                        </>
+                      );
+                    })()}
+                  </div>
+                )}
 
                 {isRc && menu && (
                   <div className="mt-3">
@@ -1553,7 +1646,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                   </div>
                 )}
 
-                {!isRc && payRec && payRec.k !== "1" && (
+                {!isRc && !isBtc && payRec && payRec.k !== "1" && (
                   <div className="mt-3 grid grid-cols-1 gap-2">
                     <label className="block">
                       <span className="text-[13px] font-medium text-[#5f5544]">Transaction ID {txnMust ? "(compulsory)" : "(if any)"}</span>
@@ -1587,12 +1680,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <>
                   <li>One payment mode at a time. The receipt is saved on the hotel computer; the table becomes free when the whole bill is paid.</li>
                   <li>A part payment leaves the bill open: take the balance later, here (in any mode) or at the counter.</li>
-                  <li>Discount / allowance, cheque{rcOk ? " or" : ","} credit to a company (B.T.C.){rcOk ? "" : " or to a room"}: only at the counter.</li>
+                  <li>{counterTxt}: only at the counter.</li>
                 </>
               ) : (
                 <>
                   <li>The full amount, in one payment mode. The receipt is saved on the hotel computer and the table becomes free.</li>
-                  <li>Part payment, discount / allowance, cheque{rcOk ? " or" : ","} credit to a company (B.T.C.){rcOk ? "" : " or to a room"}: only at the counter.</li>
+                  <li>Part payment, {counterTxt.charAt(0).toLowerCase() + counterTxt.slice(1)}: only at the counter.</li>
                 </>
               )}
             </ul>
@@ -1602,14 +1695,18 @@ export default function KotStaffApp({ code }: { code: string }) {
               </div>
             )}
             <button type="button" disabled={!stlReady} onClick={sendSettle} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              {!(due > 0) || (isRc ? false : !payRec)
+              {!(due > 0) || (isRc || isBtc ? false : !payRec)
                 ? "Choose the payment mode"
                 : isRc && !rcRec
                   ? "Choose the room"
-                  : partBad
+                  : isBtc && !btcRec
+                    ? "Choose the account"
+                    : partBad
                     ? "Type the amount received"
                     : isRc
                       ? `Post ${money(payNow)} to Room ${rcRec!.no}${isPart ? " (part)" : ""}`
+                      : isBtc
+                      ? `Bill ${money(payNow)} to ${btcRec!.n}${isPart ? " (part)" : ""}`
                       : isPart
                         ? `Take ${money(payNow)} — ${payLabel(payRec!)} (part)`
                         : `Settle ${money(payNow)} — ${payLabel(payRec!)}`}

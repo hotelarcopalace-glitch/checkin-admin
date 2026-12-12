@@ -88,7 +88,8 @@ export type KotOrderIn = {
   /** true = settle (take the payment of) the bill already made for this table; no items */
   settle: boolean;
   pm: string; // settle: payment mode kind as the hotel listed it in state.pay ("1" cash, "3" card, "6" bank transfer, "7" e-wallet),
-  // or "5" = Room Credit, which is not in state.pay: the bill goes to the account of the occupied room in croom
+  // or "5" = Room Credit, which is not in state.pay: the bill goes to the account of the occupied room in croom,
+  // or "4" = B.T.C. (bill to company): pc is the account's code from state.btc
   pc: string; // settle: the mode's code from state.pay ("" = none)
   txn: string; // settle: transaction id (up to 16)
   rrn: string; // settle: RRN no. (up to 12)
@@ -117,6 +118,8 @@ type Hotel = {
   settles: Set<string>; // outlets where the hotel lets a phone settle a table's bill (flag S)
   parts: Set<string>; // outlets where a settlement may be a part payment (flag A)
   rcredits: Set<string>; // outlets where a settlement may be Room Credit (flag C)
+  btcOk: Set<string>; // outlets where a settlement may be B.T.C. (flag D)
+  btcs: Set<string>; // the account codes a phone may bill to (state.btc)
   items: Set<string>; // "<outlet>\n<item code>"
   pending: Map<string, Pending>;
   finished: Map<string, Finished>;
@@ -188,14 +191,15 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
-    if (!pm || !/^[13567]$/.test(pm)) return "Choose the payment mode";
+    if (!pm || !/^[134567]$/.test(pm)) return "Choose the payment mode";
     const pc = clean(r.pc, 4);
     if (pc === null || (pc !== "" && !/^[0-9A-Fa-f]{4}$/.test(pc))) return "Bad payment mode";
     // Room Credit: the room whose account takes the bill, and nothing else of a payment mode
     const croom = clean(r.croom, 4);
     if (croom === null || (croom !== "" && !KOT_ROOM_RE.test(croom))) return "Bad room number";
     if (pm === "5" ? !croom || pc !== "" : croom !== "") return pm === "5" ? "Choose the room for Room Credit" : "Bad payment mode";
-    const noRef = pm === "1" || pm === "5";
+    if (pm === "4" && pc === "") return "Choose the account for B.T.C.";
+    const noRef = pm === "1" || pm === "4" || pm === "5";
     const txn = cleanText(r.txn, 16);
     const rrn = cleanText(r.rrn, 12);
     if (txn === null || rrn === null) return "The Transaction ID / RRN No. is too long or has letters other than English";
@@ -238,19 +242,20 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
 const STATE_LISTS: [name: string, max: number, min: number][] = [
   // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory, B = table bill from the phone,
   // S = bill settlement from the phone, X = transaction id + RRN compulsory in a settlement, A = a settlement may be a part payment,
-  // C = a settlement may be Room Credit
+  // C = a settlement may be Room Credit, D = a settlement may be B.T.C.
   ["outlets", 20, 2],
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
   ["rooms", 1500, 1], // [room no, guest name, pax]
   ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled, amount]
   ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
+  ["btc", 1500, 2], // [account code, name]: the accounts a phone may bill a table's bill to (B.T.C.)
   ["pay", 80, 3], // [kind "1" cash / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
 ];
 
 type StateSets = {
   outlets: Set<string>; rooms: Set<string>; tables: Set<string>; bills: Set<string>; settles: Set<string>; parts: Set<string>;
-  rcredits: Set<string>; items: Set<string>;
+  rcredits: Set<string>; btcOk: Set<string>; btcs: Set<string>; items: Set<string>;
 };
 
 function cell(v: unknown): string {
@@ -306,6 +311,12 @@ function checkState(s: Record<string, unknown>): StateSets | string {
         .filter((e) => typeof e[2] === "string" && e[2].toUpperCase().includes("S") && e[2].toUpperCase().includes("C"))
         .map((e) => cell(e[0]))
     ),
+    btcOk: new Set(
+      col("outlets")
+        .filter((e) => typeof e[2] === "string" && e[2].toUpperCase().includes("S") && e[2].toUpperCase().includes("D"))
+        .map((e) => cell(e[0]))
+    ),
+    btcs: new Set(col("btc").map((e) => cell(e[0]).toUpperCase())),
     items: new Set(col("items").map((e) => cell(e[0]) + "\n" + cell(e[1]))),
   };
 }
@@ -327,6 +338,8 @@ function dropState(h: Hotel) {
   h.settles = new Set();
   h.parts = new Set();
   h.rcredits = new Set();
+  h.btcOk = new Set();
+  h.btcs = new Set();
   h.items = new Set();
 }
 
@@ -401,7 +414,7 @@ function hotel(code: string, now: number): Hotel {
   if (!h) {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
-      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), items: new Set(),
+      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), items: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
     };
     store.set(code, h);
@@ -434,6 +447,8 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.settles = sets.settles;
   h.parts = sets.parts;
   h.rcredits = sets.rcredits;
+  h.btcOk = sets.btcOk;
+  h.btcs = sets.btcs;
   h.items = sets.items;
   h.lastSeen = now;
   guard(h);
@@ -569,6 +584,12 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
         return { error: "Room Credit from the phone is not available at this hotel. Ask the cashier.", status: 422 };
       }
       if (!h.rooms.has(o.croom)) return { error: `Room ${o.croom} is not in the hotel's occupied rooms now.`, status: 422 };
+    }
+    if (o.settle && o.pm === "4") {
+      if (!h.btcOk.has(o.outlet)) {
+        return { error: "B.T.C. from the phone is not available at this hotel. Ask the cashier.", status: 422 };
+      }
+      if (!h.btcs.has(o.pc)) return { error: "This account is not in the hotel's B.T.C. list now. Open the table again.", status: 422 };
     }
     if (o.table) {
       if (!h.tables.has(o.outlet + "\n" + o.table)) return { error: `Table ${o.table} is not in this outlet's tables now.`, status: 422 };
