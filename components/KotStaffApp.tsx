@@ -38,6 +38,7 @@ type Room = { no: string; name: string; pax: string };
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
 type Tbl = { o: string; no: string; st: number; amt: number };
+type Kot = { o: string; t: string; no: string; amt: number; tm: string; it: string };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
 type Waiter = Named & { o: string };
 /** A payment mode a bill can be settled in from the phone. k: "1" cash, "3" card, "6" bank transfer (or the hotel's own mode), "7" e-wallet. */
@@ -45,7 +46,7 @@ type Pay = { k: string; c: string; n: string };
 /** An account a bill can be billed to (B.T.C.): its code as the hotel sent it, and its name. */
 type Btc = { c: string; n: string };
 type Menu = {
-  hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[]; hc: Btc[];
+  hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[]; hc: Btc[]; kots: Kot[];
   dmax: number; // highest discount % a phone may put on a bill (0 = none)
   amax: number; // highest allowance (Rs.) a phone may give in a settlement (0 = none)
 };
@@ -69,6 +70,7 @@ type OrderBody = {
   hc?: string; // a table's KOT: House Consumption (staff / owner food, not billed) in this name's code
   shift?: boolean; // not a KOT: move this running table to the free table "to"
   to?: string;
+  kot?: string; // with shift: only this KOT of the table goes (to a free or a running table)
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
@@ -88,6 +90,7 @@ type Rec = {
   cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
   hcn?: string; // a House Consumption KOT: the name it was made in
   sft?: string; // a table shift: the table it went to
+  sk?: string; // a shift of one KOT: its number
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
@@ -156,6 +159,10 @@ function toMenu(raw: unknown): Menu {
     tables: rowsOf(s.tables)
       .map((e) => ({ o: str(e[0]), no: str(e[1]).toUpperCase(), st: Number(e[2]) || 0, amt: Number(e[3]) || 0 }))
       .filter((x) => x.o && x.no),
+    // the running KOTs of tables: one of them may be shifted to another table
+    kots: rowsOf(s.kots)
+      .map((e) => ({ o: str(e[0]), t: str(e[1]).toUpperCase(), no: str(e[2]).toUpperCase(), amt: Number(e[3]) || 0, tm: str(e[4]), it: str(e[5]) }))
+      .filter((x) => x.o && x.t && x.no),
     pay: rowsOf(s.pay)
       .map((e) => ({ k: str(e[0]), c: str(e[1]).toUpperCase(), n: str(e[2]) }))
       .filter((x) => /^[12367]$/.test(x.k) && x.n),
@@ -260,6 +267,8 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [hcQ, setHcQ] = useState("");
   // a table shift: the free table the running table goes to
   const [sftTo, setSftTo] = useState("");
+  const [sftMode, setSftMode] = useState<"table" | "kot">("table"); // the whole table, or one KOT of it
+  const [sftKot, setSftKot] = useState("");
   // B.T.C. (payKey "4"): the account the bill is billed to
   const [btcCode, setBtcCode] = useState("");
   const [btcQ, setBtcQ] = useState("");
@@ -459,6 +468,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           stl: body.settle || undefined, pmn: old?.pmn, hcn: body.hc ? old?.hcn ?? "House" : undefined,
           cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
           sft: body.shift ? body.to : undefined,
+          sk: body.shift && body.kot ? body.kot : undefined,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -542,8 +552,14 @@ export default function KotStaffApp({ code }: { code: string }) {
   const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
   // a running table may be shifted to a free table of the same outlet, where the hotel lets a phone do it
   const canShift = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("F");
-  const freeTbls = menu && tblMode ? menu.tables.filter((x) => x.o === curOutlet && x.st === 0 && x.no !== table) : [];
-  const sftRec = freeTbls.find((x) => x.no === sftTo);
+  // one KOT of it may go to another table, free or running (the KOTs the hotel has sent for this table)
+  const tblKots = menu && tblMode ? menu.kots.filter((k) => k.o === curOutlet && k.t === table) : [];
+  const canKotShift = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("K") && tblKots.length > 0;
+  const sftOne = canKotShift && (sftMode === "kot" || !canShift);
+  const sftKotRec = sftOne ? tblKots.find((k) => k.no === sftKot) : undefined;
+  const sftTbls = menu && tblMode ? menu.tables.filter((x) => x.o === curOutlet && x.no !== table && (x.st === 0 || (sftOne && x.st === 1))) : [];
+  const sftRec = sftTbls.find((x) => x.no === sftTo);
+  const sftReady = (sftOne ? !!sftKotRec : canShift) && !!sftRec;
   // the hotel lets a phone settle a bill of this outlet, in these payment modes
   const pays = menu?.pay ?? [];
   const stlOn = tblMode && !!curOutletRec?.f.includes("S") && pays.length > 0;
@@ -616,6 +632,8 @@ export default function KotStaffApp({ code }: { code: string }) {
     setHcCode("");
     setHcQ("");
     setSftTo("");
+    setSftKot("");
+    setSftMode("table");
   }, [room, table, curOutlet]);
 
   const go = useCallback((v: View) => {
@@ -719,8 +737,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const sendShift = () => {
-    if (!me || !canShift || !sftRec || lines.length > 0) return;
-    const base = { outlet: curOutlet, table, shift: true, to: sftRec.no, waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "" };
+    if (!me || !sftReady || !sftRec || lines.length > 0) return;
+    const base = {
+      outlet: curOutlet, table, shift: true, to: sftRec.no, ...(sftOne && sftKotRec ? { kot: sftKotRec.no } : {}),
+      waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
+    };
     // pressed again after a network error: the same id, so the hotel takes it once
     const sig = JSON.stringify(base);
     const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
@@ -1207,17 +1228,21 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <span aria-hidden className="shrink-0 text-[18px] leading-none text-[#b07410]">&rsaquo;</span>
               </button>
             )}
-            {canShift && tblRec && (
+            {(canShift || canKotShift) && tblRec && (
               <button
                 type="button"
                 onClick={() => {
                   setNotice("");
                   setSftTo("");
+                  setSftKot("");
+                  setSftMode("table");
                   go("shift");
                 }}
                 className="mt-2 flex w-full items-center gap-3 rounded-xl bg-white px-3.5 py-2.5 text-left shadow-sm ring-1 ring-[#d9c9a3] active:bg-[#fbf3e0]"
               >
-                <span className="min-w-0 flex-1 text-[14.5px] font-semibold">Shift this table to another table</span>
+                <span className="min-w-0 flex-1 text-[14.5px] font-semibold">
+                  {canShift && canKotShift ? "Shift this table or one KOT" : canShift ? "Shift this table to another table" : "Shift one KOT to another table"}
+                </span>
                 <span aria-hidden className="shrink-0 text-[18px] leading-none text-[#b07410]">&rsaquo;</span>
               </button>
             )}
@@ -1747,45 +1772,105 @@ export default function KotStaffApp({ code }: { code: string }) {
           </>
         )}
 
-        {/* ---------------- shift a running table to a free table ---------------- */}
+        {/* ---------------- shift a running table to a free table, or one KOT of it to another table ---------------- */}
         {view === "shift" && (
           <>
             <section className={`${CARD} text-center`}>
-              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Shift the table</div>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">{sftOne ? "Shift one KOT" : "Shift the table"}</div>
               <div className="mt-1 text-[34px] font-bold leading-tight">Table {table}</div>
               <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">{curOutletRec?.n || curOutlet}</div>
-              {canShift && tblRec && tblRec.amt > 0 && (
+              {(canShift || canKotShift) && tblRec && tblRec.amt > 0 && (
                 <div className="mt-2 text-[14px] text-[#7a5410]">KOTs on this table so far: {money(tblRec.amt)}</div>
               )}
+              {canShift && canKotShift && (
+                <div role="tablist" aria-label="What to shift" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#f1e9d8] p-1">
+                  {(["table", "kot"] as const).map((m) => (
+                    <button
+                      key={m}
+                      type="button"
+                      role="tab"
+                      aria-selected={sftMode === m}
+                      onClick={() => {
+                        setSftMode(m);
+                        setSftTo("");
+                        setSftKot("");
+                        setNotice("");
+                      }}
+                      className={`rounded-lg py-2.5 text-[15px] font-semibold ${sftMode === m ? "bg-white text-[#1c1710] shadow-sm" : "text-[#5f5544]"}`}
+                    >
+                      {m === "table" ? "Whole table" : "One KOT"}
+                    </button>
+                  ))}
+                </div>
+              )}
             </section>
-            {canShift ? (
+            {sftOne && (
               <section className={`${CARD} mt-3`}>
-                <div className="text-[13px] font-medium text-[#5f5544]">To which table? (free tables)</div>
-                {freeTbls.length === 0 ? (
-                  <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No free table in this outlet now.</p>
+                <div className="text-[13px] font-medium text-[#5f5544]">Which KOT?</div>
+                <div className="mt-2 space-y-2">
+                  {tblKots.map((k) => (
+                    <button
+                      key={k.no}
+                      type="button"
+                      aria-pressed={sftKot === k.no}
+                      onClick={() => {
+                        setSftKot(k.no);
+                        setNotice("");
+                      }}
+                      className={`block w-full rounded-xl px-3.5 py-2.5 text-left shadow-sm ring-1 ${
+                        sftKot === k.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                      }`}
+                    >
+                      <span className="flex items-baseline gap-2">
+                        <span className="text-[17px] font-bold">KOT {k.no}</span>
+                        {k.tm && <span className={`text-[12.5px] ${sftKot === k.no ? "text-white/85" : "text-[#7a6f5c]"}`}>{k.tm}</span>}
+                        <span className="ml-auto text-[14px] font-semibold tabular-nums">{money(k.amt)}</span>
+                      </span>
+                      {k.it && <span className={`mt-0.5 block break-words text-[12.5px] leading-snug ${sftKot === k.no ? "text-white/85" : "text-[#5f5544]"}`}>{k.it}</span>}
+                    </button>
+                  ))}
+                </div>
+              </section>
+            )}
+            {canShift || canKotShift ? (
+              <section className={`${CARD} mt-3`}>
+                <div className="text-[13px] font-medium text-[#5f5544]">To which table? {sftOne ? "(free or running tables)" : "(free tables)"}</div>
+                {sftTbls.length === 0 ? (
+                  <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">{sftOne ? "No other table in this outlet now." : "No free table in this outlet now."}</p>
                 ) : (
                   <div className="mt-2 grid max-h-[320px] grid-cols-4 gap-2 overflow-y-auto pb-1">
-                    {freeTbls.slice(0, MAX_ROOM_TILES).map((x) => (
+                    {sftTbls.slice(0, MAX_ROOM_TILES).map((x) => (
                       <button
                         key={x.no}
                         type="button"
                         aria-pressed={sftTo === x.no}
+                        aria-label={`Table ${x.no}${x.st === 1 ? " running" : " free"}`}
                         onClick={() => {
                           setSftTo(x.no);
                           setNotice("");
                         }}
-                        className={`rounded-xl px-1 py-3 text-center text-[19px] font-bold shadow-sm ring-1 ${
-                          sftTo === x.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                        className={`rounded-xl px-1 py-2.5 text-center shadow-sm ring-1 ${
+                          sftTo === x.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : x.st === 1 ? "bg-[#fff6e3] ring-[#e9c46a] active:bg-[#fbecc9]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
                         }`}
                       >
-                        {x.no}
+                        <span className="block text-[19px] font-bold leading-tight">{x.no}</span>
+                        {sftOne && <span className={`block text-[10.5px] leading-tight ${sftTo === x.no ? "text-white/85" : "text-[#7a6f5c]"}`}>{x.st === 1 ? "running" : "free"}</span>}
                       </button>
                     ))}
                   </div>
                 )}
                 <ul className="mt-3 list-disc space-y-1 pl-5 text-[13px] text-[#5f5544]">
-                  <li>All the KOTs of Table {table} go to the new table. Table {table} becomes free.</li>
-                  <li>Two running tables can be joined only on the hotel computer.</li>
+                  {sftOne ? (
+                    <>
+                      <li>Only this KOT goes to the new table. The other KOTs stay on Table {table}.</li>
+                      <li>On a running table it is added to that table&apos;s order.</li>
+                    </>
+                  ) : (
+                    <>
+                      <li>All the KOTs of Table {table} go to the new table. Table {table} becomes free.</li>
+                      <li>{canKotShift ? "To join a running table, shift the KOTs one by one (One KOT)." : "Two running tables can be joined only on the hotel computer."}</li>
+                    </>
+                  )}
                 </ul>
               </section>
             ) : (
@@ -1800,11 +1885,17 @@ export default function KotStaffApp({ code }: { code: string }) {
             )}
             {!online && (
               <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
-                Hotel computer is offline — the table cannot be shifted now
+                Hotel computer is offline — nothing can be shifted now
               </div>
             )}
-            <button type="button" disabled={!canShift || !sftRec || lines.length > 0} onClick={sendShift} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              {sftRec ? `Shift Table ${table} to Table ${sftRec.no}` : "Choose the new table"}
+            <button type="button" disabled={!sftReady || lines.length > 0} onClick={sendShift} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {sftReady && sftRec
+                ? sftOne && sftKotRec
+                  ? `Shift KOT ${sftKotRec.no} to Table ${sftRec.no}`
+                  : `Shift Table ${table} to Table ${sftRec.no}`
+                : sftOne && !sftKotRec
+                  ? "Choose the KOT"
+                  : "Choose the new table"}
             </button>
             <button type="button" onClick={() => go(target ? "items" : "room")} className={`${BTN_PLAIN} mt-3`}>
               Back
@@ -2198,9 +2289,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">
-                  {active.sft ? "Table shifted" : active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : active.hcn ? "House Consumption " : ""}KOT No. ${active.kot || "-"} saved`}
+                  {active.sft ? (active.sk ? "KOT shifted" : "Table shifted") : active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : active.hcn ? "House Consumption " : ""}KOT No. ${active.kot || "-"} saved`}
                 </h2>
-                <p className="mt-1 text-[19px] font-semibold">{active.sft ? `${whereOf(active)} is now Table ${active.kot || active.sft}` : whereOf(active)}</p>
+                <p className="mt-1 text-[19px] font-semibold">{active.sft ? (active.sk ? `KOT ${active.sk} of ${whereOf(active)} is now on Table ${active.kot || active.sft}` : `${whereOf(active)} is now Table ${active.kot || active.sft}`) : whereOf(active)}</p>
                 {active.cmp && !active.bill && !active.stl && (
                   <p className="mt-1 text-[16px] font-medium">{active.cmp === "yes" ? "Not billed" : `Not billed · for ${active.cmp}`}</p>
                 )}
@@ -2222,9 +2313,9 @@ export default function KotStaffApp({ code }: { code: string }) {
               </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
-                <h2 className="text-[24px] font-bold leading-tight">{active.sft ? "Table not shifted" : active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
+                <h2 className="text-[24px] font-bold leading-tight">{active.sft ? (active.sk ? "KOT not shifted" : "Table not shifted") : active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
                 <p className="mt-1 text-[17px] font-semibold">{whereOf(active)}</p>
-                <p className="mt-3 break-words text-[16px]">{active.msg || (active.sft ? "The hotel computer did not shift the table." : active.stl ? "The hotel computer did not settle the bill." : active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
+                <p className="mt-3 break-words text-[16px]">{active.msg || (active.sft ? (active.sk ? "The hotel computer did not shift the KOT." : "The hotel computer did not shift the table.") : active.stl ? "The hotel computer did not settle the bill." : active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
               </section>
             ) : active.st === "lost" || active.st === "neterr" ? (
               <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
@@ -2250,7 +2341,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                   {active.st === "send"
                     ? "Going to the server."
                     : active.sft
-                      ? "Waiting for the hotel computer to shift the table."
+                      ? active.sk ? "Waiting for the hotel computer to shift the KOT." : "Waiting for the hotel computer to shift the table."
                     : active.stl
                       ? "Waiting for the hotel computer to save the receipt."
                     : active.bill
@@ -2322,7 +2413,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                         <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
                           {r.sft
-                            ? `Shift to Table ${r.sft}`
+                            ? r.sk ? `KOT ${r.sk} to Table ${r.sft}` : `Shift to Table ${r.sft}`
                             : r.stl
                             ? `${r.bal ? "Part payment" : "Settlement"}${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
                             : r.bill

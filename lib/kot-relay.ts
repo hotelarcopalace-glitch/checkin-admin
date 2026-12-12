@@ -101,6 +101,7 @@ export type KotOrderIn = {
   compl: boolean; // a KOT: true = complimentary (not billed; outlet flag M). A table's complimentary KOT names an occupied room in croom
   shift: boolean; // true = not a KOT: move this running table (all its open KOTs) to the free table "to" (outlet flag F)
   to: string; // a table shift: the free table it goes to; "" otherwise
+  kot: string; // with shift: only this KOT of the table goes (to a free or a running table; outlet flag K); "" = the whole table
   hc: string; // a table's KOT: House Consumption (staff / owner food, not billed; outlet flag H) in this name's code (state.hc); "" otherwise
   disc: string; // bill: the discount % to put on the bill (up to state.dmax, outlet flag E); "" = none
   allow: string; // settle: the allowance (Rs.) given on the bill in this settlement (up to state.amax, outlet flag L); "" = none
@@ -134,6 +135,8 @@ type Hotel = {
   houses: Set<string>; // outlets where a phone may make a table's KOT a House Consumption KOT (flag H)
   hcs: Set<string>; // the codes of the names a House Consumption KOT may be made in (state.hc)
   shifts: Set<string>; // outlets where a phone may shift a running table to a free one (flag F)
+  kshifts: Set<string>; // outlets where a phone may shift one KOT of a table to another table (flag K)
+  kots: Set<string>; // outlet + table + KOT no. of the running KOTs a phone may shift (state.kots)
   dmax: number; // highest discount % a phone may give (state.dmax; 0 = none)
   amax: number; // highest allowance (Rs.) a phone may give (state.amax; 0 = none)
   items: Set<string>; // "<outlet>\n<item code>"
@@ -209,6 +212,10 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   const toIn = clean(r.to, 3);
   if (toIn === null || (toIn !== "" && !KOT_TABLE_RE.test(toIn))) return "Bad table number";
   if (!shift && toIn !== "") return "Bad order";
+  // with a shift: one KOT of the table instead of the whole table
+  const kotIn = clean(r.kot, 6);
+  if (kotIn === null || (kotIn !== "" && !/^[A-Za-z0-9]{1,6}$/.test(kotIn))) return "Bad KOT number";
+  if (!shift && kotIn !== "") return "Bad order";
   if (shift) {
     if (bill || settle || r.compl === true || hcIn !== "") return "Bad order";
     if (!table) return "A table shift is only for a table";
@@ -223,7 +230,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
-  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", allow: "", hc: "", shift: false, to: "" };
+  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", allow: "", hc: "", shift: false, to: "", kot: "" };
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
@@ -266,11 +273,11 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     return {
       cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "",
       settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, chq: pm === "2" ? chq : "", amt, recv, croom: croom.toUpperCase(),
-      disc: "", allow, compl: false, hc: "", shift: false, to: "",
+      disc: "", allow, compl: false, hc: "", shift: false, to: "", kot: "",
     };
   }
   if (shift) {
-    return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "", ...none, compl: false, shift: true, to: toIn.toUpperCase() };
+    return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "", ...none, compl: false, shift: true, to: toIn.toUpperCase(), kot: kotIn.toUpperCase() };
   }
   if (bill) {
     // a bill takes what is already on the table: it brings no items of its own
@@ -312,7 +319,8 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
   // E = a bill from the phone may carry a discount % (up to state.dmax), L = a settlement may give an allowance (up to state.amax),
   // M = a KOT from the phone may be complimentary (a table's names an occupied room),
   // H = a table's KOT from the phone may be a House Consumption KOT (in a name of state.hc),
-  // F = a running table may be shifted to a free table from the phone
+  // F = a running table may be shifted to a free table from the phone,
+  // K = one KOT of a running table may be shifted to another (free or running) table from the phone
   ["outlets", 20, 2],
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
@@ -320,6 +328,7 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
   ["tables", 3000, 2], // [outlet code, table no, 0 free / 1 running / 2 bill made and not settled, amount]
   ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
   ["btc", 1500, 2], // [account code, name]: the accounts a phone may bill a table's bill to (B.T.C.)
+  ["kots", 1500, 4], // [outlet code, table no, KOT no, amount, time, items]: the running KOTs of tables (one may be shifted)
   ["hc", 300, 2], // [code, name]: the names (staff / owner) a House Consumption KOT may be made in
   ["pay", 80, 3], // [kind "1" cash / "2" cheque or DD / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
 ];
@@ -327,7 +336,7 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
 type StateSets = {
   outlets: Set<string>; rooms: Set<string>; tables: Set<string>; bills: Set<string>; settles: Set<string>; parts: Set<string>;
   rcredits: Set<string>; btcOk: Set<string>; btcs: Set<string>; items: Set<string>;
-  discs: Set<string>; allows: Set<string>; compls: Set<string>; houses: Set<string>; hcs: Set<string>; shifts: Set<string>; dmax: number; amax: number;
+  discs: Set<string>; allows: Set<string>; compls: Set<string>; houses: Set<string>; hcs: Set<string>; shifts: Set<string>; kshifts: Set<string>; kots: Set<string>; dmax: number; amax: number;
 };
 
 function cell(v: unknown): string {
@@ -376,6 +385,8 @@ function checkState(s: Record<string, unknown>): StateSets | string {
     compls: flagged("M", "M"),
     houses: flagged("T", "H"),
     shifts: flagged("T", "F"),
+    kshifts: flagged("T", "K"),
+    kots: new Set(col("kots").map((e) => cell(e[0]) + "\n" + cell(e[1]).toUpperCase() + "\n" + cell(e[2]).toUpperCase())),
     hcs: new Set(col("hc").map((e) => cell(e[0]).toUpperCase())),
     dmax: typeof s.dmax === "number" ? s.dmax : 0,
     amax: typeof s.amax === "number" ? s.amax : 0,
@@ -436,6 +447,8 @@ function dropState(h: Hotel) {
   h.compls = new Set();
   h.houses = new Set();
   h.shifts = new Set();
+  h.kshifts = new Set();
+  h.kots = new Set();
   h.hcs = new Set();
   h.dmax = 0;
   h.amax = 0;
@@ -513,7 +526,7 @@ function hotel(code: string, now: number): Hotel {
   if (!h) {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
-      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), discs: new Set(), allows: new Set(), compls: new Set(), houses: new Set(), hcs: new Set(), shifts: new Set(), dmax: 0, amax: 0, items: new Set(),
+      outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), discs: new Set(), allows: new Set(), compls: new Set(), houses: new Set(), hcs: new Set(), shifts: new Set(), kshifts: new Set(), kots: new Set(), dmax: 0, amax: 0, items: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
     };
     store.set(code, h);
@@ -553,6 +566,8 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.compls = sets.compls;
   h.houses = sets.houses;
   h.shifts = sets.shifts;
+  h.kshifts = sets.kshifts;
+  h.kots = sets.kots;
   h.hcs = sets.hcs;
   h.dmax = sets.dmax;
   h.amax = sets.amax;
@@ -576,7 +591,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
       outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
-      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to,
+      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to, kot: o.kot,
     });
   }
   return { needState: h.state === null, orders };
@@ -692,6 +707,15 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
   if (o.shift) {
     if (!h.shifts.has(o.outlet)) {
       return { error: "A table cannot be shifted from the phone at this hotel. Ask the cashier.", status: 422 };
+    }
+    // one KOT: only where the hotel program knows it (it would shift the whole table otherwise), and only a KOT it has sent
+    if (o.kot) {
+      if (!h.kshifts.has(o.outlet)) {
+        return { error: "A KOT cannot be shifted from the phone at this hotel. Ask the cashier.", status: 422 };
+      }
+      if (!h.kots.has(o.outlet + "\n" + o.table + "\n" + o.kot)) {
+        return { error: `KOT ${o.kot} is not on Table ${o.table} now. Open the table again.`, status: 422 };
+      }
     }
     if (!h.tables.has(o.outlet + "\n" + o.to)) return { error: `Table ${o.to} is not in this outlet's tables now.`, status: 422 };
   }
