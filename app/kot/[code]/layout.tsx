@@ -1,0 +1,20 @@
+import type { Metadata, Viewport } from "next";
+
+// Room Service KOT from the staff's phone: /kot/<code>. <code> is one hotel's public code and
+// the staff key comes in the "#" part of the link, so the page itself carries nothing private.
+export const metadata: Metadata = {
+  title: "Room Service KOT",
+  description: "Send a room service order to the hotel's kitchen",
+  robots: { index: false, follow: false },
+};
+
+export const viewport: Viewport = {
+  themeColor: "#1c1710",
+  width: "device-width",
+  initialScale: 1,
+  viewportFit: "cover",
+};
+
+export default function KotLayout({ children }: { children: React.ReactNode }) {
+  return children;
+}

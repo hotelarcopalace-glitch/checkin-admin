@@ -1,0 +1,482 @@
+/**
+ * Room Service KOT relay: a waiter's phone (/kot/<code>) sends a food order for an occupied
+ * room; checkin.exe at the hotel picks it up within seconds (long poll), saves it as a KOT,
+ * prints it in the kitchen and answers with the KOT number, which the phone then shows.
+ *
+ * Same rule as lib/guest-relay.ts: everything lives ONLY in this process's memory. Nothing is
+ * written to Postgres, to disk or to a log (the hotel's state carries guest names). It works
+ * because production is a single `next start` process (Linode); a restart drops what is
+ * waiting, the hotel is then told to send its state again (needState) and a phone sees its
+ * order as "lost" and offers to send it again.
+ *
+ * Three codes, no hotel registry (the same in the desktop program, byte for byte):
+ *   KEY   (24 chars)  secret, lives only on the hotel PC.          header X-Hotel-Key
+ *   SKEY  (16 chars)  staff key, given to the waiters' phones:     header X-Staff-Key
+ *                     kotDerive("checkin-kot-staff:", KEY, 16)
+ *   CODE  (12 chars)  public, in the URL:
+ *                     kotDerive("checkin-kot-code:", SKEY, 12)
+ * A request is the hotel if CODE == code(staff(KEY)), staff if CODE == code(SKEY).
+ */
+
+import { createHash, randomBytes } from "node:crypto";
+
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+
+export const KOT_CODE_RE = /^[A-HJ-NP-Z2-9]{12}$/;
+export const KOT_SKEY_RE = /^[A-HJ-NP-Z2-9]{16}$/;
+export const KOT_KEY_RE = /^[A-HJ-NP-Z2-9]{24}$/;
+
+/** n characters of ALPHABET from sha256(label + input), the string hashed as latin1. */
+export function kotDerive(label: string, input: string, n: number): string {
+  const h = createHash("sha256").update(label + input, "latin1").digest();
+  let c = "";
+  for (let i = 0; i < n; i++) c += ALPHABET[h[i] & 31];
+  return c;
+}
+
+/** The staff key of a hotel key. */
+export function kotStaffKey(key: string): string {
+  return kotDerive("checkin-kot-staff:", key, 16);
+}
+
+/** The public code of a staff key. */
+export function kotCodeFromStaffKey(skey: string): string {
+  return kotDerive("checkin-kot-code:", skey, 12);
+}
+
+/** The public code of a hotel key. */
+export function kotCodeFromKey(key: string): string {
+  return kotCodeFromStaffKey(kotStaffKey(key));
+}
+
+/* ------------------------------------------------------------------ limits */
+
+/** Kept under nginx's default body limit (1 MB = 1,048,576 bytes). */
+export const KOT_MAX_STATE_BODY = 1_000_000;
+export const KOT_MAX_ORDER_BODY = 8_000;
+export const KOT_MAX_RESULT_BODY = 60_000;
+export const KOT_MAX_WAIT_S = 25;
+export const KOT_MAX_STATUS_IDS = 30;
+
+const ONLINE_MS = 75_000; // the hotel polled within this time = "online"
+const PENDING_MS = 10 * 60_000; // an order nobody took is failed after this
+const RESULT_MS = 12 * 60 * 60_000; // finished results are kept this long
+const STATE_MS = 3 * 60 * 60_000; // a state is dropped when the hotel has been away this long
+const SWEEP_MS = 30_000;
+
+const MAX_PENDING_PER_HOTEL = 200;
+const MAX_PENDING_TOTAL = 20_000;
+const MAX_FINISHED_PER_HOTEL = 2_000;
+const MAX_HOTELS_WITH_STATE = 2_000;
+const MAX_STATE_BYTES_TOTAL = 150_000_000;
+const MAX_HOTELS = 4_000;
+const MAX_POLLS_PER_HOTEL = 4; // long polls held at one time
+
+export const KOT_TIMEOUT_MSG = "The hotel computer did not take the order. Tell the kitchen directly.";
+
+/* ------------------------------------------------------------------ types */
+
+export type KotItem = { c: string; q: number; m: string };
+
+export type KotOrderIn = {
+  cid: string;
+  outlet: string;
+  room: string;
+  waiter: string;
+  by: string;
+  items: KotItem[];
+  note: string;
+};
+
+type Pending = KotOrderIn & { id: string; at: number };
+type Finished = { cid: string; at: number; st: "done" | "fail"; kot: string; msg: string; auto: boolean };
+
+type Hotel = {
+  created: number;
+  lastSeen: number; // when the hotel last polled (0 = never)
+  state: string | null; // the hotel's state, as JSON text
+  stateAt: number;
+  hash: string;
+  outlets: Set<string>;
+  rooms: Set<string>;
+  items: Set<string>; // "<outlet>\n<item code>"
+  pending: Map<string, Pending>;
+  finished: Map<string, Finished>;
+  cids: Map<string, string>; // client id -> order id (so a repeated POST makes no second order)
+  polls: Set<() => void>; // long polls waiting for an order
+};
+
+const g = globalThis as unknown as { __kotRelay?: Map<string, Hotel>; __kotSweep?: number };
+const store: Map<string, Hotel> = g.__kotRelay ?? (g.__kotRelay = new Map());
+
+/* ------------------------------------------------------------------ cleaning */
+
+const ASCII_RE = /^[\x20-\x7E]*$/;
+
+/**
+ * Every code (outlet, item, group, waiter) is an opaque string of the desktop program: 1 to 8
+ * letters or digits (it sends its internal codes as hex, e.g. item "202B"). No length is assumed.
+ */
+const KOT_ID_RE = /^[A-Za-z0-9]{1,8}$/;
+const KOT_ROOM_RE = /^[A-Za-z0-9]{1,4}$/;
+
+/** Printable ASCII only (checkin.exe is a text-mode program), single spaces, trimmed. */
+function clean(v: unknown, max: number): string | null {
+  if (v === undefined || v === null) return "";
+  if (typeof v !== "string" && typeof v !== "number") return null;
+  const s = String(v).replace(/[\r\n\t]+/g, " ").replace(/ {2,}/g, " ").trim();
+  if (s.length > max) return null;
+  if (!ASCII_RE.test(s)) return null;
+  return s;
+}
+
+/** Free text that ends up on the printed KOT: as clean(), and without quotes and backslashes. */
+function cleanText(v: unknown, max: number): string | null {
+  const s = clean(v, max);
+  return s === null ? null : s.replace(/["\\]/g, "").replace(/ {2,}/g, " ").trim();
+}
+
+/** Validates an order as a phone posts it; returns the cleaned order or an error text. */
+export function kotCleanOrder(raw: unknown): KotOrderIn | string {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) return "Bad order";
+  const r = raw as Record<string, unknown>;
+  if (typeof r.cid !== "string" || !/^[A-Za-z0-9-]{16,40}$/.test(r.cid)) return "Bad order id";
+  const outlet = clean(r.outlet, 8);
+  if (!outlet || !KOT_ID_RE.test(outlet)) return "Bad outlet";
+  const room = clean(r.room, 4);
+  if (!room || !KOT_ROOM_RE.test(room)) return "Bad room number";
+  const waiter = clean(r.waiter, 8);
+  if (waiter === null || (waiter !== "" && !KOT_ID_RE.test(waiter))) return "Bad waiter";
+  const by = cleanText(r.by, 20);
+  if (by === null) return "The staff name is too long or has letters other than English";
+  const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
+  if (note === null) return "The note is too long or has letters other than English";
+  if (!Array.isArray(r.items) || r.items.length < 1 || r.items.length > 40) return "Between 1 and 40 items in one order";
+  const items: KotItem[] = [];
+  for (let i = 0; i < r.items.length; i++) {
+    const it = r.items[i] as Record<string, unknown> | null;
+    if (typeof it !== "object" || it === null || Array.isArray(it)) return `Item ${i + 1}: bad item`;
+    const c = clean(it.c, 8);
+    if (!c || !KOT_ID_RE.test(c)) return `Item ${i + 1}: bad item code`;
+    if (typeof it.q !== "number" || !Number.isInteger(it.q) || it.q < 1 || it.q > 99) return `Item ${i + 1}: quantity must be 1 to 99`;
+    const m = cleanText(it.m, 25);
+    if (m === null) return `Item ${i + 1}: the remark is too long or has letters other than English`;
+    items.push({ c, q: it.q, m });
+  }
+  return { cid: r.cid, outlet, room, waiter, by, items, note };
+}
+
+const STATE_LISTS: [name: string, max: number, min: number][] = [
+  ["outlets", 20, 2], // [code, name]
+  ["groups", 200, 2], // [code, name]
+  ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
+  ["rooms", 1500, 1], // [room no, guest name, pax]
+  ["waiters", 600, 2], // [code, name, outlet code]: the stewards of outlets where one is compulsory
+];
+
+type StateSets = { outlets: Set<string>; rooms: Set<string>; items: Set<string> };
+
+function cell(v: unknown): string {
+  return String(v).trim();
+}
+
+/** Loose check of the state the hotel sends. Returns the lookup sets or an error text (no data in it). */
+function checkState(s: Record<string, unknown>): StateSets | string {
+  if (s.v !== 1) return "v must be 1";
+  for (const k of ["hotel", "wdate"]) {
+    const v = s[k];
+    if (v !== undefined && (typeof v !== "string" || v.length > 80 || !ASCII_RE.test(v))) return `${k}: bad text`;
+  }
+  for (const [name, max, min] of STATE_LISTS) {
+    const list = s[name];
+    if (list === undefined) continue;
+    if (!Array.isArray(list)) return `${name}: must be a list`;
+    if (list.length > max) return `${name}: more than ${max}`;
+    for (let i = 0; i < list.length; i++) {
+      const e = list[i];
+      if (!Array.isArray(e) || e.length < min || e.length > 8) return `${name}[${i}]: bad entry`;
+      for (const v of e) {
+        if (typeof v === "string") {
+          if (v.length > 80 || !ASCII_RE.test(v)) return `${name}[${i}]: text too long or not printable ASCII`;
+        } else if (typeof v !== "number" || !Number.isFinite(v)) {
+          return `${name}[${i}]: bad value`;
+        }
+      }
+    }
+  }
+  const col = (name: string) => (Array.isArray(s[name]) ? (s[name] as unknown[][]) : []);
+  return {
+    outlets: new Set(col("outlets").map((e) => cell(e[0]))),
+    rooms: new Set(col("rooms").map((e) => cell(e[0]))),
+    items: new Set(col("items").map((e) => cell(e[0]) + "\n" + cell(e[1]))),
+  };
+}
+
+/* ------------------------------------------------------------------ store */
+
+function isOnline(h: Hotel, now: number): boolean {
+  return h.polls.size > 0 || (h.lastSeen > 0 && now - h.lastSeen <= ONLINE_MS);
+}
+
+function dropState(h: Hotel) {
+  h.state = null;
+  h.hash = "";
+  h.stateAt = 0;
+  h.outlets = new Set();
+  h.rooms = new Set();
+  h.items = new Set();
+}
+
+function wake(h: Hotel) {
+  for (const fn of [...h.polls]) fn();
+}
+
+/** Fails the orders nobody took and forgets the old results of one hotel. */
+function expire(h: Hotel, now: number) {
+  for (const [id, o] of h.pending) {
+    if (now - o.at > PENDING_MS) {
+      h.pending.delete(id);
+      h.finished.set(id, { cid: o.cid, at: now, st: "fail", kot: "", msg: KOT_TIMEOUT_MSG, auto: true });
+    }
+  }
+  for (const [id, f] of h.finished) {
+    if (now - f.at > RESULT_MS || h.finished.size > MAX_FINISHED_PER_HOTEL) {
+      h.finished.delete(id);
+      if (h.cids.get(f.cid) === id) h.cids.delete(f.cid);
+    }
+  }
+}
+
+function sweep(now: number) {
+  if (now - (g.__kotSweep ?? 0) < SWEEP_MS) return;
+  g.__kotSweep = now;
+  for (const [code, h] of store) {
+    expire(h, now);
+    if (h.state !== null && now - Math.max(h.lastSeen, h.stateAt) > STATE_MS) dropState(h);
+    if (h.state === null && h.pending.size === 0 && h.finished.size === 0 && h.polls.size === 0 && !isOnline(h, now)) {
+      store.delete(code);
+    }
+  }
+}
+
+/** Least recently seen first; a code no hotel ever polled for goes before all of them. */
+function seenRank(h: Hotel): number {
+  return h.lastSeen > 0 ? h.lastSeen : h.created - 1e12;
+}
+
+/** Memory guard: caps the number (and total size) of held states and the number of hotels. */
+function guard(keep: Hotel) {
+  let states = 0;
+  let bytes = 0;
+  for (const h of store.values()) {
+    if (h.state !== null) {
+      states++;
+      bytes += h.state.length;
+    }
+  }
+  if (states > MAX_HOTELS_WITH_STATE || bytes > MAX_STATE_BYTES_TOTAL) {
+    const byAge = [...store.values()].filter((h) => h.state !== null && h !== keep).sort((a, b) => seenRank(a) - seenRank(b));
+    for (const h of byAge) {
+      if (states <= MAX_HOTELS_WITH_STATE && bytes <= MAX_STATE_BYTES_TOTAL) break;
+      states--;
+      bytes -= h.state!.length;
+      dropState(h);
+    }
+  }
+  if (store.size > MAX_HOTELS) {
+    const byAge = [...store.entries()].filter(([, h]) => h !== keep).sort((a, b) => seenRank(a[1]) - seenRank(b[1]));
+    for (const [code, h] of byAge) {
+      if (store.size <= MAX_HOTELS) break;
+      store.delete(code);
+      wake(h);
+    }
+  }
+}
+
+function hotel(code: string, now: number): Hotel {
+  let h = store.get(code);
+  if (!h) {
+    h = {
+      created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
+      outlets: new Set(), rooms: new Set(), items: new Set(),
+      pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
+    };
+    store.set(code, h);
+    guard(h);
+  }
+  return h;
+}
+
+/* ------------------------------------------------------------------ hotel side */
+
+/** PUT state: replaces the hotel's menu and rooms. Returns an error text when it is refused. */
+export function kotPutState(code: string, parsed: unknown): string | null {
+  if (typeof parsed !== "object" || parsed === null || Array.isArray(parsed)) return "The state must be a JSON object";
+  const sets = checkState(parsed as Record<string, unknown>);
+  if (typeof sets === "string") return sets;
+  const text = JSON.stringify(parsed);
+  if (!ASCII_RE.test(text)) return "Only printable ASCII is taken";
+  if (text.length > KOT_MAX_STATE_BODY) return "Too large";
+
+  const now = Date.now();
+  sweep(now);
+  const h = hotel(code, now);
+  h.state = text;
+  h.stateAt = now;
+  h.hash = createHash("sha256").update(text, "latin1").digest("hex").slice(0, 16);
+  h.outlets = sets.outlets;
+  h.rooms = sets.rooms;
+  h.items = sets.items;
+  h.lastSeen = now;
+  guard(h);
+  return null;
+}
+
+export type KotOrderOut = KotOrderIn & { id: string; age: number };
+
+/** The hotel polled: marks it seen and returns what waits for it. */
+export function kotOrders(code: string): { needState: boolean; orders: KotOrderOut[] } {
+  const now = Date.now();
+  sweep(now);
+  const h = hotel(code, now);
+  h.lastSeen = now;
+  expire(h, now);
+  const orders: KotOrderOut[] = [];
+  for (const o of h.pending.values()) {
+    orders.push({
+      id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
+      outlet: o.outlet, room: o.room, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
+    });
+  }
+  return { needState: h.state === null, orders };
+}
+
+/**
+ * Long poll: resolves as soon as an order arrives for this hotel, when `ms` have passed or
+ * when the request is aborted, whichever is first. No timer or listener is left behind.
+ */
+export function kotWaitForOrder(code: string, ms: number, signal: AbortSignal): Promise<void> {
+  const h = hotel(code, Date.now());
+  if (h.pending.size > 0 || signal.aborted || ms <= 0) return Promise.resolve();
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer);
+      signal.removeEventListener("abort", done);
+      h.polls.delete(done);
+      h.lastSeen = Date.now();
+      resolve();
+    };
+    const timer = setTimeout(done, ms);
+    signal.addEventListener("abort", done, { once: true });
+    h.polls.add(done);
+    // only a few held polls per hotel: the oldest gives way
+    while (h.polls.size > MAX_POLLS_PER_HOTEL) {
+      const first = h.polls.values().next().value;
+      if (!first || first === done) break;
+      first();
+    }
+  });
+}
+
+export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string };
+
+/** Validates the results the hotel posts; returns the cleaned list or an error text. */
+export function kotCleanResults(raw: unknown): KotResultIn[] | string {
+  if (typeof raw !== "object" || raw === null) return "Bad body";
+  const list = (raw as { results?: unknown }).results;
+  if (!Array.isArray(list) || list.length > MAX_PENDING_PER_HOTEL) return "Bad results";
+  const out: KotResultIn[] = [];
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i] as Record<string, unknown> | null;
+    if (typeof r !== "object" || r === null) return `Result ${i + 1}: bad entry`;
+    if (typeof r.id !== "string" || !/^[0-9a-f]{16}$/.test(r.id)) return `Result ${i + 1}: bad id`;
+    if (typeof r.ok !== "boolean") return `Result ${i + 1}: ok must be true or false`;
+    const kot = clean(r.kot, 40); // a long order is saved as several KOTs: "101,102,103"
+    const msg = clean(r.msg, 120);
+    if (kot === null || msg === null) return `Result ${i + 1}: text too long or not printable ASCII`;
+    out.push({ id: r.id, ok: r.ok, kot, msg });
+  }
+  return out;
+}
+
+/** The hotel saved (or refused) orders: they move from pending to finished. */
+export function kotPutResults(code: string, results: KotResultIn[]) {
+  const now = Date.now();
+  sweep(now);
+  const h = hotel(code, now);
+  h.lastSeen = now;
+  for (const r of results) {
+    const o = h.pending.get(r.id);
+    const old = h.finished.get(r.id);
+    // an order this server gave up on, which the hotel did save after all: the hotel is right
+    if (!o && !(old && old.auto)) continue;
+    const cid = o ? o.cid : old!.cid;
+    h.pending.delete(r.id);
+    h.finished.delete(r.id);
+    h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, auto: false });
+  }
+  expire(h, now);
+}
+
+/* ------------------------------------------------------------------ staff side */
+
+/** For a phone: is the hotel online, and its state (JSON text) with the hash of it. */
+export function kotGetState(code: string): { online: boolean; hash: string; state: string | null } {
+  const now = Date.now();
+  sweep(now);
+  const h = store.get(code);
+  if (!h) return { online: false, hash: "", state: null };
+  return { online: isOnline(h, now), hash: h.hash, state: h.state };
+}
+
+/**
+ * A phone posts an order. The same cid again gives the same id (no second order). When the
+ * hotel's state is known, an outlet, room or item that is not in it is refused.
+ */
+export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { error: string; status: number } {
+  const now = Date.now();
+  sweep(now);
+  const h = hotel(code, now);
+  expire(h, now);
+  const had = h.cids.get(o.cid);
+  if (had) return { id: had };
+
+  if (h.state !== null) {
+    if (!h.outlets.has(o.outlet)) return { error: "This outlet is not in the hotel's list now. Reload the page.", status: 422 };
+    if (!h.rooms.has(o.room)) return { error: `Room ${o.room} is not in the hotel's occupied rooms now.`, status: 422 };
+    for (const it of o.items) {
+      if (!h.items.has(o.outlet + "\n" + it.c)) {
+        return { error: `Item ${it.c} is not on this outlet's menu now. Take it out and send again.`, status: 422 };
+      }
+    }
+  }
+  if (h.pending.size >= MAX_PENDING_PER_HOTEL) {
+    return { error: "Too many orders are waiting for the hotel computer. Tell the kitchen directly.", status: 507 };
+  }
+  let total = 0;
+  for (const x of store.values()) total += x.pending.size;
+  if (total >= MAX_PENDING_TOTAL) return { error: "The server is busy. Tell the kitchen directly.", status: 507 };
+
+  const id = randomBytes(8).toString("hex");
+  h.pending.set(id, { ...o, id, at: now });
+  h.cids.set(o.cid, id);
+  wake(h);
+  return { id };
+}
+
+export type KotStatus = { id: string; st: "wait" | "done" | "fail" | "lost"; kot: string; msg: string };
+
+/** For a phone: what became of its orders. An id nobody knows (server restarted) is "lost". */
+export function kotStatus(code: string, ids: string[]): { online: boolean; orders: KotStatus[] } {
+  const now = Date.now();
+  sweep(now);
+  const h = store.get(code);
+  if (h) expire(h, now);
+  const orders = ids.map((id): KotStatus => {
+    const f = h?.finished.get(id);
+    if (f) return { id, st: f.st, kot: f.kot, msg: f.msg };
+    if (h?.pending.has(id)) return { id, st: "wait", kot: "", msg: "" };
+    return { id, st: "lost", kot: "", msg: "" };
+  });
+  return { online: h ? isOnline(h, now) : false, orders };
+}

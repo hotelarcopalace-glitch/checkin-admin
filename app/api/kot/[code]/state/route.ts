@@ -1,0 +1,43 @@
+import { NextResponse } from "next/server";
+import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
+import { KOT_MAX_STATE_BODY, kotGetState, kotPutState } from "@/lib/kot-relay";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * Room Service KOT relay (lib/kot-relay.ts): the hotel's menu and occupied rooms.
+ *
+ * PUT /api/kot/<code>/state   from checkin.exe, header X-Hotel-Key. Body (at most 1 MB, ASCII):
+ *        {"v":1,"hotel":"..","wdate":"YYYYMMDD","outlets":[[code,name]],"groups":[[code,name]],
+ *         "items":[[outlet,code,name,rate,group]],"rooms":[[room,guest,pax]],"waiters":[[code,name,outlet]]}
+ *                                                                     -> {"ok":true}
+ * GET /api/kot/<code>/state?h=<hash>   from a phone, header X-Staff-Key
+ *        -> {"ok":true,"online":bool,"hash":"..","state":{...}}   state only when h is not the
+ *           current hash; "state":null when the server holds none.
+ *
+ * The state has guest names: memory only, never logged.
+ */
+
+export async function PUT(req: Request, ctx: KotCtx) {
+  const code = await kotGate(req, ctx, "hotel", "kot-state", 60);
+  if (typeof code !== "string") return code;
+  const body = await kotBody(req, KOT_MAX_STATE_BODY);
+  if (body instanceof NextResponse) return body;
+  const err = kotPutState(code, body.value);
+  if (err) return kotError(422, err);
+  return kotJson({ ok: true });
+}
+
+export async function GET(req: Request, ctx: KotCtx) {
+  const code = await kotGate(req, ctx, "staff", "kot-staff", 600);
+  if (typeof code !== "string") return code;
+  const have = new URL(req.url).searchParams.get("h") ?? "";
+  const s = kotGetState(code);
+  const head = `{"ok":true,"online":${s.online ? "true" : "false"},"hash":${JSON.stringify(s.hash)}`;
+  // the state is kept as JSON text: it goes out as it is, without being parsed again
+  const tail = s.state === null ? `,"state":null}` : have === s.hash ? "}" : `,"state":${s.state}}`;
+  return new NextResponse(head + tail, {
+    headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+  });
+}

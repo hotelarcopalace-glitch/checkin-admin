@@ -60,6 +60,16 @@ const nextConfig: NextConfig = {
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
+      // Room Service KOT from the staff's phone (/kot/<code>): the staff key arrives in the "#"
+      // part of the link (never sent to us). No camera. No cache, no index.
+      {
+        source: "/kot/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+        ],
+      },
       // UPI payment request page: the request is in the "#" part of the link (never sent to us).
       // Keep it out of search engines and do not hand the address to other sites.
       // Owner phone app: the hotel's key may arrive in the "#" part of the link (never sent to us).

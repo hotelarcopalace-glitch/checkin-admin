@@ -1,0 +1,28 @@
+import { NextResponse } from "next/server";
+import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
+import { KOT_MAX_ORDER_BODY, kotCleanOrder, kotPutOrder } from "@/lib/kot-relay";
+
+export const runtime = "nodejs";
+export const dynamic = "force-dynamic";
+
+/**
+ * Room Service KOT relay (lib/kot-relay.ts): a waiter's phone sends an order.
+ *
+ * POST /api/kot/<code>/order   header X-Staff-Key
+ *        {"cid":"<16-40 of A-Za-z0-9->","outlet":"..","room":"..","waiter":"..","by":"..",
+ *         "items":[{"c":"<item code>","q":1..99,"m":"remark"}],"note":".."}
+ *                                                                     -> {"ok":true,"id":"..."}
+ * The same cid again answers with the same id and makes no second order.
+ */
+
+export async function POST(req: Request, ctx: KotCtx) {
+  const code = await kotGate(req, ctx, "staff", "kot-order", 60);
+  if (typeof code !== "string") return code;
+  const body = await kotBody(req, KOT_MAX_ORDER_BODY);
+  if (body instanceof NextResponse) return body;
+  const order = kotCleanOrder(body.value);
+  if (typeof order === "string") return kotError(422, order);
+  const r = kotPutOrder(code, order);
+  if ("error" in r) return kotError(r.status, r.error);
+  return kotJson({ ok: true, id: r.id });
+}

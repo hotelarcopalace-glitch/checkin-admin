@@ -1,0 +1,1149 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+
+/**
+ * Room Service KOT from the staff's phone: the page behind https://checkin.co.in/kot/<CODE>#s=<staff key>.
+ * A waiter picks an occupied room, picks food items and sends the order; the hotel's checkin.exe
+ * takes it from the relay (lib/kot-relay.ts), saves it as a KOT, prints it in the kitchen and
+ * answers with the KOT number, which is shown here.
+ *
+ * What the phone keeps (localStorage, per hotel code): the staff key, who the waiter is, the last
+ * outlet and the last 30 orders sent from this phone (room number, number of items, KOT number).
+ * The hotel's state (menu, occupied rooms WITH guest names) is held in memory only and is gone
+ * when the page is closed.
+ */
+
+const SKEY_RE = /^[A-HJ-NP-Z2-9]{16}$/;
+const ID_RE = /^[A-Za-z0-9]{1,8}$/;
+const MAX_ITEM_ROWS = 150; // rows drawn at one time; the menu can have thousands
+const MAX_ROOM_TILES = 240;
+const MAX_LINES = 40;
+const RECENT_MAX = 30;
+const RECENT_MS = 12 * 60 * 60 * 1000;
+const STATE_EVERY_MS = 20_000;
+const STATUS_EVERY_MS = 2_000;
+
+type Named = { c: string; n: string };
+type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
+type Room = { no: string; name: string; pax: string };
+/** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
+type Waiter = Named & { o: string };
+type Menu = { hotel: string; outlets: Named[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[] };
+
+type OrderBody = {
+  cid: string;
+  outlet: string;
+  room: string;
+  waiter: string;
+  by: string;
+  items: { c: string; q: number; m: string }[];
+  note: string;
+};
+
+/** send = being posted, wait = with the server, neterr = the post did not get through. */
+type RecSt = "send" | "wait" | "done" | "fail" | "lost" | "neterr";
+type Rec = { cid: string; id: string; at: number; room: string; n: number; st: RecSt; kot: string; msg: string; body?: OrderBody };
+
+type Line = { q: number; m: string };
+type View = "room" | "items" | "review" | "sent" | "recent" | "who";
+
+/* ------------------------------------------------------------------ helpers */
+
+function lsGet(k: string): string | null {
+  try {
+    return localStorage.getItem(k);
+  } catch {
+    return null;
+  }
+}
+function lsSet(k: string, v: string) {
+  try {
+    localStorage.setItem(k, v);
+  } catch {
+    /* private mode: it then lives for this visit only */
+  }
+}
+function lsDel(k: string) {
+  try {
+    localStorage.removeItem(k);
+  } catch {
+    /* ignore */
+  }
+}
+function lsJson<T>(k: string): T | null {
+  try {
+    const v = localStorage.getItem(k);
+    return v ? (JSON.parse(v) as T) : null;
+  } catch {
+    return null;
+  }
+}
+
+const str = (v: unknown): string => (typeof v === "string" || typeof v === "number" ? String(v).trim() : "");
+
+function rowsOf(v: unknown): unknown[][] {
+  return Array.isArray(v) ? (v.filter((e) => Array.isArray(e)) as unknown[][]) : [];
+}
+
+/** The state as the hotel sends it (lists of lists) -> what the page works with. */
+function toMenu(raw: unknown): Menu {
+  const s = (typeof raw === "object" && raw !== null ? raw : {}) as Record<string, unknown>;
+  const named = (k: string): Named[] =>
+    rowsOf(s[k])
+      .map((e) => ({ c: str(e[0]), n: str(e[1]) }))
+      .filter((x) => x.c);
+  return {
+    hotel: str(s.hotel),
+    outlets: named("outlets"),
+    groups: named("groups"),
+    waiters: rowsOf(s.waiters)
+      .map((e) => ({ c: str(e[0]), n: str(e[1]), o: str(e[2]) }))
+      .filter((x) => x.c && x.n),
+    items: rowsOf(s.items)
+      .map((e) => {
+        const n = str(e[2]);
+        return { o: str(e[0]), c: str(e[1]), n, r: Number(e[3]) || 0, g: str(e[4]), s: n.toLowerCase() };
+      })
+      .filter((x) => x.o && x.c),
+    rooms: rowsOf(s.rooms)
+      .map((e) => ({ no: str(e[0]), name: str(e[1]), pax: str(e[2]) }))
+      .filter((x) => x.no),
+  };
+}
+
+function money(n: number): string {
+  return "Rs. " + n.toLocaleString("en-IN", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
+/** English letters, digits and signs only (the hotel's program is text-mode); no quotes. */
+function asciiText(v: string, max: number): string {
+  return v
+    .replace(/[^\x20-\x7E]/g, "")
+    .replace(/["\\]/g, "")
+    .replace(/^ +/, "")
+    .slice(0, max);
+}
+
+function newCid(): string {
+  const b = new Uint8Array(16);
+  crypto.getRandomValues(b);
+  return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
+}
+
+function clock(at: number): string {
+  return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
+}
+
+const BTN_GOLD =
+  "block w-full rounded-xl bg-[#ef9f27] px-4 py-3.5 text-center text-[17px] font-semibold text-[#1c1710] shadow-sm active:bg-[#d98c1a] disabled:opacity-50";
+const BTN_PLAIN =
+  "block w-full rounded-xl border border-[#d9cdb8] bg-white px-4 py-3 text-center text-base font-semibold text-[#241d12] active:bg-[#fbf3e0] disabled:opacity-50";
+const INPUT =
+  "block h-12 w-full rounded-xl border border-[#d9cdb8] bg-white px-4 text-[17px] text-[#241d12] outline-none placeholder:text-[#a2977f] focus:border-[#e39a1b] focus:ring-2 focus:ring-[#f3d49a]";
+const CARD = "rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5";
+
+/* ------------------------------------------------------------------ the page */
+
+export default function KotStaffApp({ code }: { code: string }) {
+  const K = `ckkot:${code}`;
+
+  const [ready, setReady] = useState(false);
+  const [skey, setSkey] = useState("");
+  const [menu, setMenu] = useState<Menu | null>(null);
+  const [noState, setNoState] = useState(false); // the server holds nothing from the hotel
+  const [online, setOnline] = useState(false); // the hotel computer polled lately
+  const [net, setNet] = useState(true); // this phone reached the server last time
+  const [me, setMe] = useState<Named | null>(null);
+  const [view, setView] = useState<View>("room");
+  const [room, setRoom] = useState("");
+  const [outlet, setOutlet] = useState("");
+  const [cart, setCart] = useState<Record<string, Line>>({}); // item code -> line, for the outlet in use
+  const [note, setNote] = useState("");
+  const [recent, setRecent] = useState<Rec[]>([]);
+  const [activeCid, setActiveCid] = useState("");
+  const [notice, setNotice] = useState("");
+
+  const [roomQ, setRoomQ] = useState("");
+  const [itemQ, setItemQ] = useState("");
+  const [grp, setGrp] = useState(""); // "" = all, "*" = chosen, else a group code
+  const [noteFor, setNoteFor] = useState(""); // item code whose remark is being typed
+  const [whoQ, setWhoQ] = useState("");
+  const [whoName, setWhoName] = useState("");
+  const [whoOutlet, setWhoOutlet] = useState(""); // "who are you" asked for this outlet's steward list
+
+  const hashRef = useRef("");
+  const recentRef = useRef<Rec[]>([]);
+  const stateBusy = useRef(false);
+  const statusBusy = useRef(false);
+  const tryRef = useRef<{ sig: string; cid: string } | null>(null); // the order not yet answered
+
+  /* ---- start: the staff key from the "#" part, then what this phone remembers ---- */
+  useEffect(() => {
+    if (!code) {
+      setReady(true);
+      return;
+    }
+    /** Takes "#s=<staff key>" out of the address bar and keeps the key on this phone. */
+    const takeKey = (): string => {
+      const m = /(?:^|[#&])s=([A-Za-z0-9]+)/.exec(window.location.hash);
+      if (!m) return "";
+      // the key must not stay in the address bar (screenshots, shared links)
+      window.history.replaceState(null, "", window.location.pathname + window.location.search);
+      const got = m[1].toUpperCase();
+      if (!SKEY_RE.test(got)) return "";
+      lsSet(K, got);
+      return got;
+    };
+    // the staff QR scanned while this page is already open changes only the "#" part: no reload
+    const onHash = () => {
+      const got = takeKey();
+      if (got) setSkey(got);
+    };
+    window.addEventListener("hashchange", onHash);
+
+    const k = takeKey() || (lsGet(K) ?? "");
+    setSkey(SKEY_RE.test(k) ? k : "");
+
+    const who = lsJson<Named>(K + ":me");
+    if (who && typeof who.n === "string" && who.n && typeof who.c === "string") setMe({ c: who.c, n: who.n });
+    setOutlet(lsGet(K + ":outlet") ?? "");
+
+    const now = Date.now();
+    const old = lsJson<Rec[]>(K + ":recent");
+    if (Array.isArray(old)) {
+      setRecent(
+        old
+          .filter((r) => r && typeof r.cid === "string" && typeof r.at === "number" && now - r.at < RECENT_MS)
+          // a post that was cut off by closing the page: nobody knows whether it arrived
+          .map((r) => (r.st === "send" ? { ...r, st: "neterr" as RecSt } : r))
+          .slice(0, RECENT_MAX)
+      );
+    }
+    setReady(true);
+    return () => window.removeEventListener("hashchange", onHash);
+  }, [code, K]);
+
+  useEffect(() => {
+    recentRef.current = recent;
+    if (ready && code) lsSet(K + ":recent", JSON.stringify(recent));
+  }, [recent, ready, code, K]);
+
+  const forgetKey = useCallback(() => {
+    lsDel(K);
+    hashRef.current = "";
+    setSkey("");
+    setMenu(null);
+  }, [K]);
+
+  const call = useCallback(
+    async (path: string, body?: string) => {
+      const headers: Record<string, string> = { "X-Staff-Key": skey };
+      if (body !== undefined) headers["Content-Type"] = "application/json";
+      const res = await fetch(`/api/kot/${code}/${path}`, { method: body === undefined ? "GET" : "POST", headers, body, cache: "no-store" });
+      const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
+      if (res.status === 403) forgetKey(); // wrong key: back to the "scan the staff QR" screen
+      return { status: res.status, ok: res.ok && j?.ok === true, j };
+    },
+    [code, skey, forgetKey]
+  );
+
+  /* ---- the hotel's state: now, every 20 s and when the page is looked at again ---- */
+  const loadState = useCallback(async () => {
+    if (!skey || stateBusy.current) return;
+    stateBusy.current = true;
+    try {
+      const h = hashRef.current;
+      const r = await call("state" + (h ? `?h=${h}` : ""));
+      if (!r.ok || !r.j) return;
+      setNet(true);
+      setOnline(r.j.online === true);
+      if (!("state" in r.j)) {
+        setNoState(false); // unchanged
+      } else if (typeof r.j.state === "object" && r.j.state !== null) {
+        hashRef.current = str(r.j.hash);
+        setMenu(toMenu(r.j.state));
+        setNoState(false);
+      } else {
+        setNoState(true); // the server was restarted: what this page has is kept until the hotel sends again
+      }
+    } catch {
+      setNet(false);
+    } finally {
+      stateBusy.current = false;
+    }
+  }, [skey, call]);
+
+  /* ---- what became of the orders that are with the server ---- */
+  const pollStatus = useCallback(async () => {
+    if (!skey || statusBusy.current) return;
+    const ids = recentRef.current
+      .filter((r) => r.st === "wait" && r.id)
+      .map((r) => r.id)
+      .slice(0, 30);
+    if (!ids.length) return;
+    statusBusy.current = true;
+    try {
+      const r = await call("status?ids=" + ids.join(","));
+      if (!r.ok || !r.j) return;
+      setNet(true);
+      setOnline(r.j.online === true);
+      const got = new Map<string, { st: string; kot: string; msg: string }>();
+      for (const o of Array.isArray(r.j.orders) ? (r.j.orders as Record<string, unknown>[]) : []) {
+        if (o && typeof o.id === "string" && o.st !== "wait") got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg) });
+      }
+      if (got.size === 0) return;
+      setRecent((list) =>
+        list.map((x) => {
+          const o = x.st === "wait" ? got.get(x.id) : undefined;
+          if (!o) return x;
+          if (o.st === "done" || o.st === "fail") return { ...x, st: o.st, kot: o.kot, msg: o.msg, body: undefined };
+          return { ...x, st: "lost" }; // the server does not know it any more: it can be sent again
+        })
+      );
+    } catch {
+      setNet(false);
+    } finally {
+      statusBusy.current = false;
+    }
+  }, [skey, call]);
+
+  useEffect(() => {
+    if (!skey) return;
+    void loadState();
+    const t = setInterval(() => {
+      if (!document.hidden) void loadState();
+    }, STATE_EVERY_MS);
+    const seen = () => {
+      if (document.hidden) return;
+      void loadState();
+      void pollStatus();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [skey, loadState, pollStatus]);
+
+  const waiting = recent.some((r) => r.st === "wait");
+  useEffect(() => {
+    if (!waiting || !skey) return;
+    const first = setTimeout(() => void pollStatus(), 700);
+    const t = setInterval(() => {
+      if (!document.hidden) void pollStatus();
+    }, STATUS_EVERY_MS);
+    return () => {
+      clearTimeout(first);
+      clearInterval(t);
+    };
+  }, [waiting, skey, pollStatus]);
+
+  /* ---- sending ---- */
+  const post = useCallback(
+    async (body: OrderBody) => {
+      const cid = body.cid;
+      const patch = (p: Partial<Rec>) => setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, ...p } : r)));
+      setRecent((list) => {
+        const old = list.find((r) => r.cid === cid);
+        const rec: Rec = {
+          cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room,
+          n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", body,
+        };
+        return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
+      });
+      try {
+        const r = await call("order", JSON.stringify(body));
+        if (r.status === 403) return;
+        if (r.ok && r.j && typeof r.j.id === "string") {
+          patch({ id: r.j.id, st: "wait" });
+          return;
+        }
+        const msg = r.j && typeof r.j.error === "string" ? r.j.error : "";
+        if (r.status === 400 || r.status === 413 || r.status === 422) {
+          // refused as it is (room vacated, item off the menu ...): it never became an order
+          setRecent((list) => list.filter((x) => x.cid !== cid));
+          tryRef.current = null;
+          setNotice(msg || "The order was not taken. Please check it and send again.");
+          setView((v) => (v === "sent" ? "review" : v));
+          return;
+        }
+        patch({ st: "neterr", msg: msg || "The server did not take the order." });
+      } catch {
+        patch({ st: "neterr", msg: "" });
+      }
+    },
+    [call]
+  );
+
+  /* ---- what is on the screen ---- */
+  const curOutlet = useMemo(() => {
+    if (!menu) return "";
+    return menu.outlets.some((o) => o.c === outlet) ? outlet : (menu.outlets[0]?.c ?? "");
+  }, [menu, outlet]);
+
+  const outletItems = useMemo(() => (menu ? menu.items.filter((it) => it.o === curOutlet) : []), [menu, curOutlet]);
+  const itemByCode = useMemo(() => new Map(outletItems.map((it) => [it.c, it])), [outletItems]);
+  const groupsHere = useMemo(() => {
+    if (!menu) return [];
+    const used = new Set(outletItems.map((it) => it.g));
+    return menu.groups.filter((gp) => used.has(gp.c));
+  }, [menu, outletItems]);
+
+  const lines = useMemo(
+    () =>
+      Object.entries(cart)
+        .map(([c, l]) => ({ it: itemByCode.get(c), q: l.q, m: l.m }))
+        .filter((l): l is { it: Item; q: number; m: string } => !!l.it),
+    [cart, itemByCode]
+  );
+  const gone = Object.keys(cart).length - lines.length; // chosen, but taken off the menu since
+  const qtySum = lines.reduce((a, l) => a + l.q, 0);
+  const total = lines.reduce((a, l) => a + l.q * l.it.r, 0);
+
+  const roomRec = menu?.rooms.find((r) => r.no === room);
+  const active = recent.find((r) => r.cid === activeCid);
+
+  // the order got its answer: the next Send is a new order with a new id
+  useEffect(() => {
+    if (!active || tryRef.current?.cid !== active.cid) return;
+    if (active.st !== "done" && active.st !== "fail") return;
+    tryRef.current = null;
+    if (active.st === "done") {
+      // saved at the hotel: nothing of it stays, so it cannot be sent a second time by mistake
+      setCart({});
+      setNote("");
+      setRoom("");
+      setNoteFor("");
+    }
+  }, [active]);
+
+  const go = useCallback((v: View) => {
+    setView(v);
+    window.scrollTo(0, 0);
+  }, []);
+
+  const setQty = (c: string, d: number) => {
+    const cur = cart[c];
+    const q = Math.min(99, (cur?.q ?? 0) + d);
+    if (q <= 0) {
+      if (!cur) return;
+      const rest = { ...cart };
+      delete rest[c];
+      setCart(rest);
+      if (noteFor === c) setNoteFor("");
+      return;
+    }
+    if (!cur && Object.keys(cart).length >= MAX_LINES) {
+      setNotice(`${MAX_LINES} different items at most in one order. Send this one, then make another.`);
+      return;
+    }
+    setCart({ ...cart, [c]: { q, m: cur?.m ?? "" } });
+  };
+
+  const pickOutlet = (c: string) => {
+    if (c === curOutlet) return;
+    if (Object.keys(cart).length > 0 && !window.confirm("Change the outlet? The items chosen so far will be removed.")) return;
+    setCart({});
+    setGrp("");
+    setItemQ("");
+    setNoteFor("");
+    setOutlet(c);
+    lsSet(K + ":outlet", c);
+  };
+
+  const pickMe = (w: Named) => {
+    setMe(w);
+    lsSet(K + ":me", JSON.stringify(w));
+    setWhoQ("");
+    setWhoName("");
+    const back = whoOutlet ? "review" : "room";
+    setWhoOutlet("");
+    go(view === "who" ? back : view);
+  };
+
+  const send = () => {
+    if (!me || !roomRec || lines.length === 0) return;
+    // stewards are per outlet: the code sent is the one this name has in the order's outlet
+    const stewards = menu ? menu.waiters.filter((w) => !w.o || w.o === curOutlet) : [];
+    const mine = stewards.find((w) => w.n.toLowerCase() === me.n.toLowerCase());
+    if (stewards.length > 0 && !mine) {
+      setNotice("Your name is not in the steward list of this outlet. Pick your name.");
+      setWhoOutlet(curOutlet);
+      go("who");
+      return;
+    }
+    const base = {
+      outlet: curOutlet,
+      room: roomRec.no,
+      waiter: mine && ID_RE.test(mine.c) ? mine.c : "",
+      by: asciiText(me.n, 20).trim(),
+      items: lines.map((l) => ({ c: l.it.c, q: l.q, m: l.m.trim() })),
+      note: note.trim(),
+    };
+    // the same order pressed again (after a network error) keeps its id, so it cannot print twice
+    const sig = JSON.stringify(base);
+    const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
+    tryRef.current = { sig, cid };
+    setNotice("");
+    setActiveCid(cid);
+    go("sent");
+    void post({ cid, ...base });
+  };
+
+  const newOrder = () => {
+    tryRef.current = null;
+    setCart({});
+    setNote("");
+    setRoom("");
+    setRoomQ("");
+    setItemQ("");
+    setGrp("");
+    setNoteFor("");
+    setNotice("");
+    setActiveCid("");
+    go("room");
+  };
+
+  /* ------------------------------------------------------------------ screens */
+
+  if (!ready) return <main className="min-h-dvh bg-[#f6f2ea]" />;
+
+  if (!code || !skey) {
+    return (
+      <main className="flex min-h-dvh flex-col justify-center bg-[#f6f2ea] p-5 text-[#241d12]">
+        <section className={`${CARD} mx-auto w-full max-w-md p-6 text-center`}>
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#b07410]">CHECKIN</p>
+          <h1 className="mt-1 text-2xl font-semibold">Room Service KOT</h1>
+          <p className="mt-4 text-[16px] leading-relaxed text-[#5f5544]">
+            Open this page by scanning the staff QR shown in CHECKIN (Alt+I &gt; Mobile KOT)
+          </p>
+        </section>
+      </main>
+    );
+  }
+
+  const dot = !net ? "bg-amber-400" : online ? "bg-emerald-400" : "bg-red-500";
+  const dotText = !net ? "No internet on this phone" : online ? "Hotel computer online" : "Hotel computer offline";
+
+  if (!menu) {
+    return (
+      <main className="min-h-dvh bg-[#f6f2ea] text-[#241d12]">
+        <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+          <div className="mx-auto max-w-xl">
+            <div className="text-[17px] font-semibold">Room Service KOT</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-white/85">
+              <span aria-hidden className={`h-2.5 w-2.5 rounded-full ${dot}`} />
+              {dotText}
+            </div>
+          </div>
+        </div>
+        <div className="mx-auto max-w-xl p-4">
+          <section className={`${CARD} mt-4 text-center`}>
+            {!net ? (
+              <p className="text-[16px] text-[#5f5544]">Could not reach the server. Check the internet on this phone.</p>
+            ) : noState ? (
+              <>
+                <h2 className="text-lg font-semibold">Waiting for the hotel computer</h2>
+                <p className="mt-2 text-[15px] leading-relaxed text-[#5f5544]">
+                  The menu and the rooms come from CHECKIN on the hotel computer. Keep CHECKIN running there (Alt+I &gt; Mobile KOT must be on). This page
+                  fills by itself.
+                </p>
+              </>
+            ) : (
+              <p className="text-[16px] text-[#5f5544]">Getting the menu and the rooms ...</p>
+            )}
+          </section>
+        </div>
+      </main>
+    );
+  }
+
+  /* ---- who are you? ---- */
+  if (!me || view === "who") {
+    const wq = whoQ.trim().toLowerCase();
+    // one button per name (the same steward may be listed in several outlets)
+    const seen = new Set<string>();
+    const names = menu.waiters.filter((w) => {
+      if (whoOutlet && w.o && w.o !== whoOutlet) return false;
+      const k = w.n.toLowerCase();
+      if (seen.has(k)) return false;
+      seen.add(k);
+      return true;
+    });
+    const list = wq ? names.filter((w) => w.n.toLowerCase().includes(wq)) : names;
+    const typed = whoName.trim();
+    return (
+      <main className="min-h-dvh bg-[#f6f2ea] pb-10 text-[#241d12]">
+        <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+          <div className="mx-auto max-w-xl">
+            <div className="truncate text-[17px] font-semibold">{menu.hotel || "Room Service KOT"}</div>
+            <div className="text-[11px] uppercase tracking-[0.14em] text-[#efb04e]">Room Service KOT</div>
+          </div>
+        </div>
+        <div className="mx-auto max-w-xl p-4">
+          <h1 className="mt-2 text-2xl font-semibold">Who are you?</h1>
+          <p className="mt-1 text-[14px] text-[#7a6f5c]">The hotel sees who sent each order. This phone remembers your name.</p>
+          {whoOutlet && notice && <p className="mt-3 rounded-xl bg-[#fbe9e7] px-3 py-2 text-[14px] text-[#8c2f1f]">{notice}</p>}
+          {names.length > 0 ? (
+            <>
+              {names.length > 12 && (
+                <input
+                  type="text"
+                  value={whoQ}
+                  onChange={(e) => setWhoQ(e.target.value)}
+                  placeholder="Search your name"
+                  autoComplete="off"
+                  className={`${INPUT} mt-4`}
+                />
+              )}
+              <div className="mt-4 grid grid-cols-2 gap-2">
+                {list.map((w) => (
+                  <button
+                    key={w.n.toLowerCase()}
+                    type="button"
+                    onClick={() => pickMe({ c: w.c, n: w.n })}
+                    className={`min-h-14 break-words rounded-xl bg-white px-3 py-3 text-left text-[16px] font-semibold shadow-sm ring-1 ring-black/10 active:bg-[#fbf3e0] ${
+                      me?.n.toLowerCase() === w.n.toLowerCase() ? "outline outline-2 outline-[#e39a1b]" : ""
+                    }`}
+                  >
+                    {w.n || w.c}
+                  </button>
+                ))}
+              </div>
+              {list.length === 0 && <p className="mt-4 text-center text-[15px] text-[#7a6f5c]">No name like that.</p>}
+            </>
+          ) : (
+            <>
+              <label htmlFor="kot-who" className="mt-5 block text-sm font-medium text-[#5f5544]">
+                Your name (English letters)
+              </label>
+              <input
+                id="kot-who"
+                type="text"
+                value={whoName}
+                onChange={(e) => setWhoName(asciiText(e.target.value, 20).toUpperCase())}
+                autoComplete="off"
+                autoCapitalize="characters"
+                autoCorrect="off"
+                spellCheck={false}
+                className={`${INPUT} mt-1 uppercase`}
+              />
+              <button type="button" disabled={typed.length < 2} onClick={() => pickMe({ c: "", n: typed })} className={`${BTN_GOLD} mt-4`}>
+                Continue
+              </button>
+            </>
+          )}
+          {me && (
+            <button
+              type="button"
+              onClick={() => {
+                setWhoOutlet("");
+                go("room");
+              }}
+              className={`${BTN_PLAIN} mt-6`}
+            >
+              Cancel
+            </button>
+          )}
+        </div>
+      </main>
+    );
+  }
+
+  /* ---- the working screens ---- */
+  const rq = roomQ.trim().toLowerCase();
+  const rooms = rq ? menu.rooms.filter((r) => r.no.toLowerCase().includes(rq) || r.name.toLowerCase().includes(rq)) : menu.rooms;
+
+  const iq = itemQ.trim().toLowerCase();
+  const found =
+    view === "items"
+      ? outletItems.filter((it) => (grp === "" ? true : grp === "*" ? !!cart[it.c] : it.g === grp) && (!iq || it.s.includes(iq)))
+      : [];
+  const shown = found.length > MAX_ITEM_ROWS ? found.slice(0, MAX_ITEM_ROWS) : found;
+
+  const recentNow = recent.filter((r) => Date.now() - r.at < RECENT_MS);
+  const canItems = !!roomRec;
+  const canReview = !!roomRec && lines.length > 0;
+
+  const steps: { v: View; label: string; on: boolean }[] = [
+    { v: "room", label: "1 Room", on: true },
+    { v: "items", label: "2 Items", on: canItems },
+    { v: "review", label: "3 Review", on: canReview },
+    { v: "recent", label: "Recent", on: true },
+  ];
+
+  return (
+    <main className={`min-h-dvh bg-[#f6f2ea] text-[#241d12] ${view === "items" ? "pb-32" : "pb-12"}`}>
+      {/* top: hotel, online / offline, waiter, steps */}
+      <div className="sticky top-0 z-20 bg-[#1c1710] px-3 pb-2 pt-[calc(env(safe-area-inset-top)+10px)] text-white shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-2">
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[16px] font-semibold leading-tight">{menu.hotel || "Room Service KOT"}</div>
+            <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-white/85">
+              <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
+              <span className="truncate">{dotText}</span>
+            </div>
+          </div>
+          <button
+            type="button"
+            onClick={() => go("who")}
+            aria-label={`Waiter: ${me.n}. Change`}
+            className="max-w-[42%] shrink-0 truncate rounded-full bg-white/10 px-3 py-2 text-[13px] font-medium active:bg-white/20"
+          >
+            {me.n}
+          </button>
+        </div>
+        <div className="mx-auto mt-2 grid max-w-xl grid-cols-4 gap-1 rounded-full bg-white/10 p-1 text-[12.5px]">
+          {steps.map((s) => (
+            <button
+              key={s.v}
+              type="button"
+              disabled={!s.on}
+              onClick={() => go(s.v)}
+              className={`rounded-full py-2 font-medium ${view === s.v ? "bg-[#ef9f27] text-[#1c1710]" : "text-white/80 disabled:text-white/30"}`}
+            >
+              {s.label}
+            </button>
+          ))}
+        </div>
+      </div>
+
+      <div className="mx-auto max-w-xl px-3 pt-3">
+        {notice && (
+          <div role="alert" className="mb-3 flex items-start gap-2 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-[14.5px] font-medium text-red-800">
+            <span className="min-w-0 flex-1">{notice}</span>
+            <button type="button" onClick={() => setNotice("")} aria-label="Close" className="-mr-1 -mt-1 h-8 w-8 shrink-0 rounded-full text-lg leading-none">
+              &times;
+            </button>
+          </div>
+        )}
+
+        {/* ---------------- Step 1: room ---------------- */}
+        {view === "room" && (
+          <>
+            <input
+              type="text"
+              inputMode="numeric"
+              value={roomQ}
+              onChange={(e) => setRoomQ(asciiText(e.target.value, 20))}
+              placeholder="Room number"
+              aria-label="Search room number"
+              autoComplete="off"
+              className={INPUT}
+            />
+            {menu.rooms.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">No occupied room in the hotel right now.</p>
+            ) : rooms.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">No occupied room like &quot;{roomQ}&quot;.</p>
+            ) : (
+              <div className="mt-3 grid grid-cols-3 gap-2">
+                {rooms.slice(0, MAX_ROOM_TILES).map((r) => (
+                  <button
+                    key={r.no}
+                    type="button"
+                    onClick={() => {
+                      setRoom(r.no);
+                      setNotice("");
+                      go("items");
+                    }}
+                    className={`min-w-0 rounded-xl bg-white px-2 py-2.5 text-left shadow-sm ring-1 ring-black/10 active:bg-[#fbf3e0] ${
+                      room === r.no ? "outline outline-2 outline-[#e39a1b]" : ""
+                    }`}
+                  >
+                    <div className="text-[23px] font-bold leading-none">{r.no}</div>
+                    <div className="mt-1.5 line-clamp-2 min-h-[28px] break-words text-[11.5px] leading-[14px] text-[#5f5544]">{r.name || "-"}</div>
+                    <div className="mt-0.5 text-[11px] text-[#8a7f6b]">{r.pax ? `Pax ${r.pax}` : "\u00a0"}</div>
+                  </button>
+                ))}
+              </div>
+            )}
+            {rooms.length > MAX_ROOM_TILES && (
+              <p className="mt-3 text-center text-[13px] text-[#7a6f5c]">
+                Showing {MAX_ROOM_TILES} of {rooms.length} rooms. Type the room number to find the others.
+              </p>
+            )}
+          </>
+        )}
+
+        {/* ---------------- Step 2: items ---------------- */}
+        {view === "items" && !roomRec && (
+          <section className={`${CARD} text-center`}>
+            <p role="alert" className="text-[15px] font-medium text-red-800">
+              Room {room} is not in the hotel&apos;s occupied rooms any more.
+            </p>
+            <button type="button" onClick={() => go("room")} className={`${BTN_GOLD} mt-4`}>
+              Choose the room
+            </button>
+          </section>
+        )}
+        {view === "items" && roomRec && (
+          <>
+            <button type="button" onClick={() => go("room")} className="flex w-full items-center gap-2 rounded-xl bg-[#fff6e3] px-3 py-2 text-left active:bg-[#fbecc9]">
+              <span className="text-[17px] font-bold">Room {roomRec.no}</span>
+              <span className="min-w-0 flex-1 truncate text-[13px] text-[#7a5410]">{roomRec.name}</span>
+              <span className="shrink-0 text-[12.5px] font-medium text-[#8a5a0a] underline">Change</span>
+            </button>
+
+            {menu.outlets.length > 1 && (
+              <div role="tablist" aria-label="Outlet" className="-mx-3 mt-3 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
+                {menu.outlets.map((o) => (
+                  <button
+                    key={o.c}
+                    type="button"
+                    role="tab"
+                    aria-selected={o.c === curOutlet}
+                    onClick={() => pickOutlet(o.c)}
+                    className={`shrink-0 whitespace-nowrap rounded-xl px-4 py-2.5 text-[14px] font-semibold ${
+                      o.c === curOutlet ? "bg-[#1c1710] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                    }`}
+                  >
+                    {o.n || o.c}
+                  </button>
+                ))}
+              </div>
+            )}
+
+            <input
+              type="search"
+              value={itemQ}
+              onChange={(e) => {
+                setItemQ(e.target.value);
+                if (e.target.value.trim()) setGrp(""); // a search looks in every group
+              }}
+              placeholder="Search item"
+              aria-label="Search item"
+              autoComplete="off"
+              autoCorrect="off"
+              spellCheck={false}
+              className={`${INPUT} mt-3`}
+            />
+
+            <div className="-mx-3 mt-2.5 flex gap-2 overflow-x-auto px-3 pb-1 [scrollbar-width:none]">
+              {[{ c: "", n: "All" }, ...(lines.length > 0 ? [{ c: "*", n: `Chosen (${lines.length})` }] : []), ...groupsHere].map((gp) => (
+                <button
+                  key={gp.c || "all"}
+                  type="button"
+                  aria-pressed={grp === gp.c}
+                  onClick={() => {
+                    setGrp(gp.c);
+                    setItemQ("");
+                  }}
+                  className={`shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-medium ${
+                    grp === gp.c ? "bg-[#ef9f27] text-[#1c1710]" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                  }`}
+                >
+                  {gp.n || gp.c}
+                </button>
+              ))}
+            </div>
+
+            {outletItems.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">This outlet has no items.</p>
+            ) : found.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">No item found.</p>
+            ) : (
+              <ul className="mt-2.5 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+                {shown.map((it) => {
+                  const l = cart[it.c];
+                  return (
+                    <li key={it.c} className={`border-b border-[#f0e9db] px-3 py-2 last:border-b-0 ${l ? "bg-[#fffaf0]" : ""}`}>
+                      <div className="flex items-center gap-2">
+                        <div className="min-w-0 flex-1">
+                          <div className="break-words text-[15px] font-medium leading-snug">{it.n || it.c}</div>
+                          <div className="mt-0.5 text-[12.5px] text-[#7a6f5c]">
+                            {money(it.r)}
+                            {l && (
+                              <button
+                                type="button"
+                                onClick={() => setNoteFor(noteFor === it.c ? "" : it.c)}
+                                className="ml-1 inline-block max-w-[150px] truncate px-2 py-1.5 align-middle text-[13.5px] font-medium text-[#8a5a0a] underline"
+                              >
+                                {l.m ? `note: ${l.m}` : "note"}
+                              </button>
+                            )}
+                          </div>
+                        </div>
+                        {l ? (
+                          <div className="flex shrink-0 items-center">
+                            <button
+                              type="button"
+                              aria-label={`One less ${it.n}`}
+                              onClick={() => setQty(it.c, -1)}
+                              className="h-11 w-11 rounded-full bg-[#f1e9d8] text-2xl font-semibold leading-none text-[#241d12] active:bg-[#e4d8be]"
+                            >
+                              &minus;
+                            </button>
+                            <span aria-label="Quantity" className="w-9 text-center text-[17px] font-bold tabular-nums">
+                              {l.q}
+                            </span>
+                            <button
+                              type="button"
+                              aria-label={`One more ${it.n}`}
+                              onClick={() => setQty(it.c, 1)}
+                              className="h-11 w-11 rounded-full bg-[#ef9f27] text-2xl font-semibold leading-none text-[#1c1710] active:bg-[#d98c1a]"
+                            >
+                              +
+                            </button>
+                          </div>
+                        ) : (
+                          <button
+                            type="button"
+                            aria-label={`Add ${it.n}`}
+                            onClick={() => setQty(it.c, 1)}
+                            className="h-11 w-11 shrink-0 rounded-full bg-[#f1e9d8] text-2xl font-semibold leading-none text-[#241d12] active:bg-[#e4d8be]"
+                          >
+                            +
+                          </button>
+                        )}
+                      </div>
+                      {l && noteFor === it.c && (
+                        <input
+                          type="text"
+                          autoFocus
+                          value={l.m}
+                          onChange={(e) => {
+                            const m = asciiText(e.target.value, 25);
+                            setCart((old) => (old[it.c] ? { ...old, [it.c]: { ...old[it.c], m } } : old));
+                          }}
+                          onKeyDown={(e) => {
+                            if (e.key === "Enter") setNoteFor("");
+                          }}
+                          placeholder="Remark for the kitchen (English, 25 letters)"
+                          aria-label={`Remark for ${it.n}`}
+                          autoComplete="off"
+                          className="mt-2 block h-11 w-full rounded-lg border border-[#d9cdb8] bg-white px-3 text-[15px] outline-none focus:border-[#e39a1b]"
+                        />
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            {found.length > shown.length && (
+              <p className="mt-3 text-center text-[13px] text-[#7a6f5c]">
+                Showing {shown.length} of {found.length} items. Type to search, or pick a group.
+              </p>
+            )}
+
+            {/* sticky bottom bar */}
+            <div className="fixed inset-x-0 bottom-0 z-20 bg-[#1c1710] px-3 pb-[calc(env(safe-area-inset-bottom)+10px)] pt-2.5 text-white shadow-[0_-4px_14px_rgba(0,0,0,0.25)]">
+              <div className="mx-auto flex max-w-xl items-center gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[12.5px] text-white/70">
+                    {qtySum} {qtySum === 1 ? "item" : "items"}
+                  </div>
+                  <div className="truncate text-[17px] font-semibold tabular-nums">{money(total)}</div>
+                </div>
+                <button
+                  type="button"
+                  disabled={!canReview}
+                  onClick={() => {
+                    setNoteFor("");
+                    go("review");
+                  }}
+                  className="rounded-xl bg-[#ef9f27] px-7 py-3 text-[17px] font-semibold text-[#1c1710] active:bg-[#d98c1a] disabled:opacity-40"
+                >
+                  Review
+                </button>
+              </div>
+            </div>
+          </>
+        )}
+
+        {/* ---------------- Step 3: review ---------------- */}
+        {view === "review" && (
+          <>
+            <section className={`${CARD} text-center`}>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Check the room</div>
+              <div className="mt-1 text-[34px] font-bold leading-tight">Room {room}</div>
+              {roomRec ? (
+                <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">
+                  {roomRec.name || "-"}
+                  {roomRec.pax ? <span className="text-[13px] font-normal text-[#8a7f6b]"> &nbsp;Pax {roomRec.pax}</span> : null}
+                </div>
+              ) : (
+                <div role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
+                  This room is not in the hotel&apos;s occupied rooms any more. Choose the room again.
+                </div>
+              )}
+            </section>
+
+            <section className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+              <ul>
+                {lines.map((l) => (
+                  <li key={l.it.c} className="flex items-start gap-3 border-b border-[#f0e9db] px-4 py-2.5">
+                    <span className="w-8 shrink-0 text-[17px] font-bold tabular-nums">{l.q}</span>
+                    <span className="min-w-0 flex-1">
+                      <span className="block break-words text-[15px] font-medium leading-snug">{l.it.n || l.it.c}</span>
+                      <span className="block text-[12.5px] text-[#7a6f5c]">
+                        {l.q} x {money(l.it.r)}
+                        {l.m ? ` · ${l.m}` : ""}
+                      </span>
+                    </span>
+                    <span className="shrink-0 text-[15px] font-semibold tabular-nums">{money(l.q * l.it.r)}</span>
+                  </li>
+                ))}
+              </ul>
+              <div className="flex items-baseline justify-between gap-3 px-4 py-3">
+                <span className="text-[14px] text-[#5f5544]">
+                  Total <span className="text-[12.5px] text-[#8a7f6b]">(before taxes)</span>
+                </span>
+                <span className="text-[20px] font-bold tabular-nums">{money(total)}</span>
+              </div>
+            </section>
+            {gone > 0 && (
+              <p className="mt-2 rounded-xl bg-[#fff6e3] px-3.5 py-2.5 text-[13.5px] text-[#7a5410]">
+                {gone} chosen {gone === 1 ? "item is" : "items are"} not on the menu any more and {gone === 1 ? "is" : "are"} left out.
+              </p>
+            )}
+
+            <label htmlFor="kot-note" className="mt-4 block text-sm font-medium text-[#5f5544]">
+              Note for the kitchen (optional)
+            </label>
+            <input
+              id="kot-note"
+              type="text"
+              value={note}
+              onChange={(e) => setNote(asciiText(e.target.value, 25))}
+              placeholder="English letters, up to 25"
+              autoComplete="off"
+              className={`${INPUT} mt-1`}
+            />
+
+            {!online && (
+              <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
+                Hotel computer is offline — the order will not print now
+              </div>
+            )}
+
+            <button type="button" disabled={!roomRec || lines.length === 0} onClick={send} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              Send KOT
+            </button>
+            <button type="button" onClick={() => go("items")} className={`${BTN_PLAIN} mt-3`}>
+              Back
+            </button>
+          </>
+        )}
+
+        {/* ---------------- after Send ---------------- */}
+        {view === "sent" && (
+          <>
+            {!active ? (
+              <section className={`${CARD} text-center`}>
+                <p className="text-[16px] text-[#5f5544]">Sending ...</p>
+              </section>
+            ) : active.st === "done" ? (
+              <section className="rounded-2xl bg-emerald-600 p-6 text-center text-white shadow-sm">
+                <div aria-hidden className="mx-auto flex h-16 w-16 items-center justify-center rounded-full bg-white/20 text-4xl">
+                  &#10003;
+                </div>
+                <h2 className="mt-3 text-[26px] font-bold leading-tight">KOT No. {active.kot || "-"} saved</h2>
+                <p className="mt-1 text-[19px] font-semibold">Room {active.room}</p>
+                {active.msg && <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[15px] font-semibold text-[#8c2f1f]">{active.msg}</p>}
+              </section>
+            ) : active.st === "fail" ? (
+              <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
+                <h2 className="text-[24px] font-bold leading-tight">KOT not saved</h2>
+                <p className="mt-1 text-[17px] font-semibold">Room {active.room}</p>
+                <p className="mt-3 break-words text-[16px]">{active.msg || "The hotel computer refused the order."}</p>
+              </section>
+            ) : active.st === "lost" || active.st === "neterr" ? (
+              <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
+                <h2 className="text-[22px] font-bold leading-tight text-red-700">Not delivered. Send again</h2>
+                <p className="mt-1 text-[16px] font-semibold">Room {active.room}</p>
+                <p className="mt-2 text-[14.5px] text-[#5f5544]">
+                  {active.st === "neterr"
+                    ? active.msg || "The order did not reach the server. Check the internet on this phone."
+                    : "The server was restarted before the hotel computer took the order."}
+                </p>
+                {active.body && (
+                  <button type="button" onClick={() => void post(active.body!)} className={`${BTN_GOLD} mt-4`}>
+                    Send again
+                  </button>
+                )}
+              </section>
+            ) : (
+              <section className={`${CARD} p-6 text-center`}>
+                <div aria-hidden className="mx-auto h-12 w-12 animate-spin rounded-full border-4 border-[#f1e9d8] border-t-[#ef9f27]" />
+                <h2 className="mt-4 text-[22px] font-bold">Sending ...</h2>
+                <p className="mt-1 text-[16px] font-semibold">Room {active.room}</p>
+                <p className="mt-2 text-[14.5px] text-[#5f5544]">
+                  {active.st === "send" ? "Going to the server." : "Waiting for the hotel computer to save and print it."}
+                </p>
+                {active.st === "wait" && !online && (
+                  <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
+                    Hotel computer is offline — the order has not printed. If it stays like this, tell the kitchen directly.
+                  </p>
+                )}
+              </section>
+            )}
+
+            {active?.st === "done" ? (
+              <button type="button" onClick={newOrder} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+                New order
+              </button>
+            ) : (
+              <>
+                {(active?.st === "fail" || active?.st === "neterr") && (
+                  <button type="button" onClick={() => go("review")} className={`${BTN_PLAIN} mt-4`}>
+                    Back to the order
+                  </button>
+                )}
+                {active && active.st !== "send" && (
+                  <button type="button" onClick={newOrder} className={`${BTN_PLAIN} mt-3`}>
+                    New order
+                  </button>
+                )}
+              </>
+            )}
+          </>
+        )}
+
+        {/* ---------------- recent ---------------- */}
+        {view === "recent" && (
+          <>
+            <h2 className="text-[18px] font-semibold">Orders sent from this phone</h2>
+            <p className="text-[12.5px] text-[#7a6f5c]">Last 12 hours, newest first.</p>
+            {recentNow.length === 0 ? (
+              <p className="mt-8 text-center text-[15px] text-[#7a6f5c]">Nothing sent yet.</p>
+            ) : (
+              <ul className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+                {recentNow.map((r) => (
+                  <li key={r.cid} className="border-b border-[#f0e9db] px-4 py-3 last:border-b-0">
+                    <div className="flex items-center gap-3">
+                      <span className="shrink-0 whitespace-nowrap text-[12.5px] tabular-nums text-[#7a6f5c]">{clock(r.at)}</span>
+                      <span className="min-w-0 flex-1">
+                        <span className="block text-[16px] font-bold">Room {r.room}</span>
+                        <span className="block text-[12.5px] text-[#7a6f5c]">
+                          {r.n} {r.n === 1 ? "item" : "items"}
+                        </span>
+                      </span>
+                      <span
+                        className={`shrink-0 rounded-full px-3 py-1 text-[12.5px] font-semibold ${
+                          r.st === "done"
+                            ? "bg-emerald-100 text-emerald-800"
+                            : r.st === "wait" || r.st === "send"
+                              ? "bg-amber-100 text-amber-800"
+                              : "bg-red-100 text-red-800"
+                        }`}
+                      >
+                        {r.st === "done" ? `KOT ${r.kot || "-"}` : r.st === "wait" || r.st === "send" ? "Waiting" : r.st === "fail" ? "Not saved" : "Not delivered"}
+                      </span>
+                    </div>
+                    {r.st === "fail" && r.msg && <p className="mt-1.5 break-words text-[13px] text-red-700">{r.msg}</p>}
+                    {(r.st === "lost" || r.st === "neterr") && r.body && (
+                      <button type="button" onClick={() => void post(r.body!)} className="mt-2 rounded-lg bg-[#ef9f27] px-4 py-2 text-[14px] font-semibold text-[#1c1710] active:bg-[#d98c1a]">
+                        Send again
+                      </button>
+                    )}
+                  </li>
+                ))}
+              </ul>
+            )}
+          </>
+        )}
+      </div>
+    </main>
+  );
+}
