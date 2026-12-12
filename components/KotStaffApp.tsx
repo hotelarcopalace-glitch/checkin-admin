@@ -67,6 +67,8 @@ type OrderBody = {
   croom?: string; // settle by Room Credit (pm "5"): the room whose account takes the bill; a table's complimentary KOT: the room it is for
   compl?: boolean; // a KOT: true = complimentary (not billed)
   hc?: string; // a table's KOT: House Consumption (staff / owner food, not billed) in this name's code
+  shift?: boolean; // not a KOT: move this running table to the free table "to"
+  to?: string;
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
@@ -85,6 +87,7 @@ type Rec = {
   bal?: string; // a part payment: what stays due on the bill after it
   cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
   hcn?: string; // a House Consumption KOT: the name it was made in
+  sft?: string; // a table shift: the table it went to
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
@@ -98,7 +101,7 @@ function whereOf(r: { room: string; tbl?: string }): string {
 }
 
 type Line = { q: number; m: string };
-type View = "room" | "items" | "review" | "bill" | "settle" | "sent" | "recent" | "who";
+type View = "room" | "items" | "review" | "bill" | "shift" | "settle" | "sent" | "recent" | "who";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -255,6 +258,8 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [hcOn, setHcOn] = useState(false);
   const [hcCode, setHcCode] = useState("");
   const [hcQ, setHcQ] = useState("");
+  // a table shift: the free table the running table goes to
+  const [sftTo, setSftTo] = useState("");
   // B.T.C. (payKey "4"): the account the bill is billed to
   const [btcCode, setBtcCode] = useState("");
   const [btcQ, setBtcQ] = useState("");
@@ -453,6 +458,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
           stl: body.settle || undefined, pmn: old?.pmn, hcn: body.hc ? old?.hcn ?? "House" : undefined,
           cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
+          sft: body.shift ? body.to : undefined,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -469,7 +475,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           setRecent((list) => list.filter((x) => x.cid !== cid));
           tryRef.current = null;
           setNotice(msg || "The order was not taken. Please check it and send again.");
-          setView((v) => (v === "sent" ? (body.settle ? "settle" : body.bill ? "bill" : "review") : v));
+          setView((v) => (v === "sent" ? (body.settle ? "settle" : body.bill ? "bill" : body.shift ? "shift" : "review") : v));
           return;
         }
         patch({ st: "neterr", msg: msg || "The server did not take the order." });
@@ -534,6 +540,10 @@ export default function KotStaffApp({ code }: { code: string }) {
   const needPax = askPax && !!curOutletRec?.f.includes("Q") && tblRec?.st === 0;
   // the hotel lets a phone make this table's bill, and the table has KOTs on it
   const canBill = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("B");
+  // a running table may be shifted to a free table of the same outlet, where the hotel lets a phone do it
+  const canShift = tblMode && tblRec?.st === 1 && !!curOutletRec?.f.includes("F");
+  const freeTbls = menu && tblMode ? menu.tables.filter((x) => x.o === curOutlet && x.st === 0 && x.no !== table) : [];
+  const sftRec = freeTbls.find((x) => x.no === sftTo);
   // the hotel lets a phone settle a bill of this outlet, in these payment modes
   const pays = menu?.pay ?? [];
   const stlOn = tblMode && !!curOutletRec?.f.includes("S") && pays.length > 0;
@@ -605,6 +615,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     setHcOn(false);
     setHcCode("");
     setHcQ("");
+    setSftTo("");
   }, [room, table, curOutlet]);
 
   const go = useCallback((v: View) => {
@@ -705,6 +716,19 @@ export default function KotStaffApp({ code }: { code: string }) {
     go("sent");
     void post({ cid, ...base });
     if (isDisc) setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: `Discount ${discN}%` } : r)));
+  };
+
+  const sendShift = () => {
+    if (!me || !canShift || !sftRec || lines.length > 0) return;
+    const base = { outlet: curOutlet, table, shift: true, to: sftRec.no, waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "" };
+    // pressed again after a network error: the same id, so the hotel takes it once
+    const sig = JSON.stringify(base);
+    const cid = tryRef.current?.sig === sig ? tryRef.current.cid : newCid();
+    tryRef.current = { sig, cid };
+    setNotice("");
+    setActiveCid(cid);
+    go("sent");
+    void post({ cid, ...base });
   };
 
   const sendSettle = () => {
@@ -1180,6 +1204,20 @@ export default function KotStaffApp({ code }: { code: string }) {
               >
                 <span className="min-w-0 flex-1 text-[14.5px] font-semibold">Make the bill of this table</span>
                 {tblRec.amt > 0 && <span className="shrink-0 text-[13.5px] tabular-nums text-[#5f5544]">{money(tblRec.amt)}</span>}
+                <span aria-hidden className="shrink-0 text-[18px] leading-none text-[#b07410]">&rsaquo;</span>
+              </button>
+            )}
+            {canShift && tblRec && (
+              <button
+                type="button"
+                onClick={() => {
+                  setNotice("");
+                  setSftTo("");
+                  go("shift");
+                }}
+                className="mt-2 flex w-full items-center gap-3 rounded-xl bg-white px-3.5 py-2.5 text-left shadow-sm ring-1 ring-[#d9c9a3] active:bg-[#fbf3e0]"
+              >
+                <span className="min-w-0 flex-1 text-[14.5px] font-semibold">Shift this table to another table</span>
                 <span aria-hidden className="shrink-0 text-[18px] leading-none text-[#b07410]">&rsaquo;</span>
               </button>
             )}
@@ -1709,6 +1747,71 @@ export default function KotStaffApp({ code }: { code: string }) {
           </>
         )}
 
+        {/* ---------------- shift a running table to a free table ---------------- */}
+        {view === "shift" && (
+          <>
+            <section className={`${CARD} text-center`}>
+              <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Shift the table</div>
+              <div className="mt-1 text-[34px] font-bold leading-tight">Table {table}</div>
+              <div className="mt-0.5 break-words text-[17px] font-medium text-[#5f5544]">{curOutletRec?.n || curOutlet}</div>
+              {canShift && tblRec && tblRec.amt > 0 && (
+                <div className="mt-2 text-[14px] text-[#7a5410]">KOTs on this table so far: {money(tblRec.amt)}</div>
+              )}
+            </section>
+            {canShift ? (
+              <section className={`${CARD} mt-3`}>
+                <div className="text-[13px] font-medium text-[#5f5544]">To which table? (free tables)</div>
+                {freeTbls.length === 0 ? (
+                  <p className="mt-3 text-center text-[14.5px] text-[#7a6f5c]">No free table in this outlet now.</p>
+                ) : (
+                  <div className="mt-2 grid max-h-[320px] grid-cols-4 gap-2 overflow-y-auto pb-1">
+                    {freeTbls.slice(0, MAX_ROOM_TILES).map((x) => (
+                      <button
+                        key={x.no}
+                        type="button"
+                        aria-pressed={sftTo === x.no}
+                        onClick={() => {
+                          setSftTo(x.no);
+                          setNotice("");
+                        }}
+                        className={`rounded-xl px-1 py-3 text-center text-[19px] font-bold shadow-sm ring-1 ${
+                          sftTo === x.no ? "bg-[#1d6b3a] text-white ring-[#1d6b3a]" : "bg-white ring-black/10 active:bg-[#eef7f1]"
+                        }`}
+                      >
+                        {x.no}
+                      </button>
+                    ))}
+                  </div>
+                )}
+                <ul className="mt-3 list-disc space-y-1 pl-5 text-[13px] text-[#5f5544]">
+                  <li>All the KOTs of Table {table} go to the new table. Table {table} becomes free.</li>
+                  <li>Two running tables can be joined only on the hotel computer.</li>
+                </ul>
+              </section>
+            ) : (
+              <section className={`${CARD} mt-3 text-center`}>
+                <p role="alert" className="text-[15px] font-medium text-red-800">Table {table} cannot be shifted now (it is not running any more).</p>
+              </section>
+            )}
+            {lines.length > 0 && (
+              <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-[14.5px] font-medium text-red-800">
+                {lines.length} chosen {lines.length === 1 ? "item is" : "items are"} not sent yet. Send that KOT first, or take the items out.
+              </div>
+            )}
+            {!online && (
+              <div role="alert" className="mt-4 rounded-xl border border-red-300 bg-red-600 px-4 py-3 text-[15px] font-semibold text-white">
+                Hotel computer is offline — the table cannot be shifted now
+              </div>
+            )}
+            <button type="button" disabled={!canShift || !sftRec || lines.length > 0} onClick={sendShift} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {sftRec ? `Shift Table ${table} to Table ${sftRec.no}` : "Choose the new table"}
+            </button>
+            <button type="button" onClick={() => go(target ? "items" : "room")} className={`${BTN_PLAIN} mt-3`}>
+              Back
+            </button>
+          </>
+        )}
+
         {/* ---------------- settle (take the payment of) a table's bill ---------------- */}
         {view === "settle" && (
           <>
@@ -2095,9 +2198,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                   &#10003;
                 </div>
                 <h2 className="mt-3 text-[26px] font-bold leading-tight">
-                  {active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : active.hcn ? "House Consumption " : ""}KOT No. ${active.kot || "-"} saved`}
+                  {active.sft ? "Table shifted" : active.stl ? (active.bal ? "Part payment received" : "Bill settled") : active.bill ? `Bill No. ${active.kot || "-"} made` : `${active.cmp ? "Complimentary " : active.hcn ? "House Consumption " : ""}KOT No. ${active.kot || "-"} saved`}
                 </h2>
-                <p className="mt-1 text-[19px] font-semibold">{whereOf(active)}</p>
+                <p className="mt-1 text-[19px] font-semibold">{active.sft ? `${whereOf(active)} is now Table ${active.kot || active.sft}` : whereOf(active)}</p>
                 {active.cmp && !active.bill && !active.stl && (
                   <p className="mt-1 text-[16px] font-medium">{active.cmp === "yes" ? "Not billed" : `Not billed · for ${active.cmp}`}</p>
                 )}
@@ -2119,9 +2222,9 @@ export default function KotStaffApp({ code }: { code: string }) {
               </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
-                <h2 className="text-[24px] font-bold leading-tight">{active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
+                <h2 className="text-[24px] font-bold leading-tight">{active.sft ? "Table not shifted" : active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
                 <p className="mt-1 text-[17px] font-semibold">{whereOf(active)}</p>
-                <p className="mt-3 break-words text-[16px]">{active.msg || (active.stl ? "The hotel computer did not settle the bill." : active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
+                <p className="mt-3 break-words text-[16px]">{active.msg || (active.sft ? "The hotel computer did not shift the table." : active.stl ? "The hotel computer did not settle the bill." : active.bill ? "The hotel computer did not make the bill." : "The hotel computer refused the order.")}</p>
               </section>
             ) : active.st === "lost" || active.st === "neterr" ? (
               <section role="alert" className="rounded-2xl border-2 border-red-500 bg-white p-6 text-center shadow-sm">
@@ -2146,6 +2249,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                 <p className="mt-2 text-[14.5px] text-[#5f5544]">
                   {active.st === "send"
                     ? "Going to the server."
+                    : active.sft
+                      ? "Waiting for the hotel computer to shift the table."
                     : active.stl
                       ? "Waiting for the hotel computer to save the receipt."
                     : active.bill
@@ -2183,11 +2288,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                       if (active.stl && active.st === "fail" && active.tbl && Number(active.amt) > 0) {
                         setDueFix({ o: curOutlet, no: active.tbl, amt: Number(active.amt) });
                       }
-                      go(active.stl ? "settle" : active.bill ? "bill" : "review");
+                      go(active.stl ? "settle" : active.bill ? "bill" : active.sft ? "shift" : "review");
                     }}
                     className={`${BTN_PLAIN} mt-4`}
                   >
-                    {active.bill || active.stl ? "Back" : "Back to the order"}
+                    {active.bill || active.stl || active.sft ? "Back" : "Back to the order"}
                   </button>
                 )}
                 {active && active.st !== "send" && (
@@ -2216,7 +2321,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
-                          {r.stl
+                          {r.sft
+                            ? `Shift to Table ${r.sft}`
+                            : r.stl
                             ? `${r.bal ? "Part payment" : "Settlement"}${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
                             : r.bill
                               ? `Bill${r.pmn ? " · " + r.pmn : ""}${r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
@@ -2233,11 +2340,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                         }`}
                       >
                         {r.st === "done"
-                          ? `${r.stl ? "Rcpt" : r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
+                          ? r.sft ? "Shifted" : `${r.stl ? "Rcpt" : r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
                           : r.st === "wait" || r.st === "send"
                             ? "Waiting"
                             : r.st === "fail"
-                              ? r.stl ? "Not settled" : r.bill ? "Not made" : "Not saved"
+                              ? r.sft ? "Not shifted" : r.stl ? "Not settled" : r.bill ? "Not made" : "Not saved"
                               : "Not delivered"}
                       </span>
                     </div>

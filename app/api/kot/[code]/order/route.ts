@@ -22,6 +22,7 @@ export const dynamic = "force-dynamic";
  *   a bill may carry "disc":"<discount %>" (outlet flag E, up to state.dmax)
  *   a KOT may be complimentary: "compl":true (outlet flag M); a table's also names "croom":"<occupied room it is for>"
  *   a table's KOT may be a House Consumption KOT: "hc":"<code of a name in state.hc>" (outlet flag H)
+ *   a table shift: { cid, outlet, table:"<running table>", shift:true, to:"<free table>", by } (outlet flag F)
  *                                                                     -> {"ok":true,"id":"..."}
  * The same cid again answers with the same id and makes no second order.
  */
