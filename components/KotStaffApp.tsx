@@ -1,6 +1,7 @@
 "use client";
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import KotAppStart, { KOT_LAST, KotInstallHint } from "@/components/KotAppStart";
 
 /**
  * Mobile KOT (room and table orders) from the staff's phone: the page behind https://checkin.co.in/kot/<CODE>#s=<staff key>.
@@ -308,6 +309,7 @@ export default function KotStaffApp({ code }: { code: string }) {
       const got = m[1].toUpperCase();
       if (!SKEY_RE.test(got)) return "";
       lsSet(K, got);
+      lsSet(KOT_LAST, code); // the Staff KOT app (/kot) opens this hotel next time
       return got;
     };
     // the staff QR scanned while this page is already open changes only the "#" part: no reload
@@ -319,6 +321,7 @@ export default function KotStaffApp({ code }: { code: string }) {
 
     const k = takeKey() || (lsGet(K) ?? "");
     setSkey(SKEY_RE.test(k) ? k : "");
+    if (SKEY_RE.test(k)) lsSet(KOT_LAST, code);
 
     const who = lsJson<Named>(K + ":me");
     if (who && typeof who.n === "string" && who.n && typeof who.c === "string") setMe({ c: who.c, n: who.n });
@@ -347,10 +350,11 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   const forgetKey = useCallback(() => {
     lsDel(K);
+    if (lsGet(KOT_LAST) === code) lsDel(KOT_LAST);
     hashRef.current = "";
     setSkey("");
     setMenu(null);
-  }, [K]);
+  }, [K, code]);
 
   const call = useCallback(
     async (path: string, body?: string) => {
@@ -819,19 +823,8 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   if (!ready) return <main className="min-h-dvh bg-[#f6f2ea]" />;
 
-  if (!code || !skey) {
-    return (
-      <main className="flex min-h-dvh flex-col justify-center bg-[#f6f2ea] p-5 text-[#241d12]">
-        <section className={`${CARD} mx-auto w-full max-w-md p-6 text-center`}>
-          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#b07410]">CHECKIN</p>
-          <h1 className="mt-1 text-2xl font-semibold">Mobile KOT</h1>
-          <p className="mt-4 text-[16px] leading-relaxed text-[#5f5544]">
-            Open this page by scanning the staff QR shown in CHECKIN (Alt+I &gt; Mobile KOT)
-          </p>
-        </section>
-      </main>
-    );
-  }
+  // no key on this phone for this hotel (a new phone, or the hotel made a new code): the app's start screen
+  if (!code || !skey) return <KotAppStart code={code} />;
 
   const dot = !net ? "bg-amber-400" : online ? "bg-emerald-400" : "bg-red-500";
   const dotText = !net ? "No internet on this phone" : online ? "Hotel computer online" : "Hotel computer offline";
@@ -956,6 +949,13 @@ export default function KotStaffApp({ code }: { code: string }) {
               Cancel
             </button>
           )}
+          <KotInstallHint />
+          <p className="mt-5 text-center text-[13px] text-[#7a6f5c]">
+            Working for another hotel?{" "}
+            <a href="/kot?scan=1" className="font-medium text-[#8a5a0c] underline underline-offset-2">
+              Scan its staff QR
+            </a>
+          </p>
         </div>
       </main>
     );

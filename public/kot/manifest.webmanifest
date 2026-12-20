@@ -1,0 +1,17 @@
+{
+  "id": "/kot",
+  "name": "CHECKIN Staff KOT",
+  "short_name": "Staff KOT",
+  "description": "Send room and table orders (KOT) to the hotel's kitchen from the staff's phone.",
+  "start_url": "/kot",
+  "scope": "/kot",
+  "display": "standalone",
+  "orientation": "portrait",
+  "background_color": "#f6f2ea",
+  "theme_color": "#1c1710",
+  "icons": [
+    { "src": "/kot-192.png", "sizes": "192x192", "type": "image/png", "purpose": "any" },
+    { "src": "/kot-512.png", "sizes": "512x512", "type": "image/png", "purpose": "any" },
+    { "src": "/kot-512.png", "sizes": "512x512", "type": "image/png", "purpose": "maskable" }
+  ]
+}

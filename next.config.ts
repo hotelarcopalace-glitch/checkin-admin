@@ -60,11 +60,13 @@ const nextConfig: NextConfig = {
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
         ],
       },
-      // Room Service KOT from the staff's phone (/kot/<code>): the staff key arrives in the "#"
-      // part of the link (never sent to us). No camera. No cache, no index.
+      // Staff KOT (/kot the app's start page, /kot/<code> one hotel's order page): the staff key arrives
+      // in the "#" part of the link (never sent to us). The camera is for scanning the staff QR
+      // inside the app. No cache, no index.
       {
         source: "/kot/:path*",
         headers: [
+          { key: "Permissions-Policy", value: "camera=(self), microphone=(), geolocation=(), payment=()" },
           { key: "Cache-Control", value: "no-store" },
           { key: "X-Robots-Tag", value: "noindex, nofollow" },
           { key: "Referrer-Policy", value: "no-referrer" },
