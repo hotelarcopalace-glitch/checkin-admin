@@ -20,6 +20,7 @@ export const dynamic = "force-dynamic";
  *         Cheque / DD: "pm":"2","pc":"","chq":"<its number>"
  *         with an allowance: "allow":"<Rs. taken off what is due>" (outlet flag L, up to state.amax)
  *   a bill may carry "disc":"<discount %>" (outlet flag E, up to state.dmax)
+ *   a bill may carry "gphone":"<guest's 10 digit mobile>" and "gname":"<guest's name>" (outlet flag G; flag N = the mobile is compulsory)
  *   a KOT may be complimentary: "compl":true (outlet flag M); a table's also names "croom":"<occupied room it is for>"
  *   a table's KOT may be a House Consumption KOT: "hc":"<code of a name in state.hc>" (outlet flag H)
  *   a table shift: { cid, outlet, table:"<running table>", shift:true, to:"<free table>", by } (outlet flag F)

@@ -34,7 +34,8 @@ type Room = { no: string; name: string; pax: string };
  * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement, A a settlement may be a part payment,
  * C a settlement may be Room Credit (the bill goes to an occupied room's account),
  * D a settlement may be B.T.C. (the bill goes to a company's / client's account from state.btc),
- * E a bill made from the phone may carry a discount % (up to state.dmax), L a settlement may give an allowance (up to state.amax).
+ * E a bill made from the phone may carry a discount % (up to state.dmax), L a settlement may give an allowance (up to state.amax),
+ * G a bill made from the phone may carry the guest's mobile number and name, N that mobile number is compulsory on a bill.
  */
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
@@ -74,6 +75,8 @@ type OrderBody = {
   kot?: string; // with shift: only this KOT of the table goes (to a free or a running table)
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
+  gphone?: string; // bill: the guest's mobile number (10 digits; "" = none). Never kept on the phone
+  gname?: string; // bill: the guest's name ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
   waiter: string;
   by: string;
@@ -248,6 +251,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   // a discount % on the bill being made / an allowance (Rs.) in the settlement, where the hotel lets a phone give one
   const [discOn, setDiscOn] = useState(false);
   const [disc, setDisc] = useState("");
+  // the guest's mobile number and name on the bill being made, where the hotel takes them from a phone (kept in memory only)
+  const [gPhone, setGPhone] = useState("");
+  const [gName, setGName] = useState("");
   const [alwOn, setAlwOn] = useState(false);
   const [alw, setAlw] = useState("");
   // the amount the hotel said is really due on a table's bill, when it refused a settlement for another amount
@@ -345,7 +351,13 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   useEffect(() => {
     recentRef.current = recent;
-    if (ready && code) lsSet(K + ":recent", JSON.stringify(recent));
+    // a guest's mobile number / name on a bill not yet answered stays in memory only: it is never written to the phone's storage
+    if (ready && code) {
+      lsSet(
+        K + ":recent",
+        JSON.stringify(recent.map((r) => (r.body && (r.body.gphone || r.body.gname) ? { ...r, body: { ...r.body, gphone: undefined, gname: undefined } } : r)))
+      );
+    }
   }, [recent, ready, code, K]);
 
   const forgetKey = useCallback(() => {
@@ -574,6 +586,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   const discN = discOn && discOk && disc.trim() !== "" ? Number(disc) : NaN;
   const isDisc = Number.isFinite(discN) && discN > 0 && discN <= discMax + 0.0001;
   const discBad = discOn && discOk && !isDisc;
+  // the guest's mobile number on the bill: where the hotel takes it from a phone (G), and where a bill cannot be made without it (N)
+  const gOk = canBill && !!curOutletRec?.f.includes("G");
+  const gMust = gOk && !!curOutletRec?.f.includes("N");
+  const gPhoneOk = /^[0-9]{10}$/.test(gPhone) && !/^(.)\1{9}$/.test(gPhone);
+  const gBad = gOk && (gPhone !== "" ? !gPhoneOk : gMust);
   const payRec = pays.find((p) => p.k + p.c === payKey);
   const txnMust = !!curOutletRec?.f.includes("X");
   const isChq = payRec?.k === "2";
@@ -725,9 +742,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   };
 
   const sendBill = () => {
-    if (!me || !canBill || lines.length > 0 || discBad) return;
+    if (!me || !canBill || lines.length > 0 || discBad || gBad) return;
     const base = {
       outlet: curOutlet, table, bill: true, disc: isDisc ? String(discN) : "", waiter: "", by: asciiText(me.n, 20).trim(), items: [], note: "",
+      ...(gOk && gPhoneOk ? { gphone: gPhone } : {}),
+      ...(gOk && asciiText(gName, 30).trim() !== "" ? { gname: asciiText(gName, 30).trim() } : {}),
     };
     // pressed again after a network error: the same id, so the hotel cannot make two bills of it
     const sig = JSON.stringify(base);
@@ -1219,6 +1238,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                   setNotice("");
                   setDiscOn(false);
                   setDisc("");
+                  setGPhone("");
+                  setGName("");
                   go("bill");
                 }}
                 className="mt-2 flex w-full items-center gap-3 rounded-xl bg-white px-3.5 py-2.5 text-left shadow-sm ring-1 ring-[#d9c9a3] active:bg-[#fbf3e0]"
@@ -1740,6 +1761,39 @@ export default function KotStaffApp({ code }: { code: string }) {
                   </button>
                 </div>
               )}
+              {gOk && (
+                <div className="mt-3 text-left">
+                  <label className="block">
+                    <span className="text-[13px] font-medium text-[#5f5544]">Guest's mobile number{gMust ? " (compulsory)" : " (if the guest gives it)"}</span>
+                    <input
+                      value={gPhone}
+                      onChange={(e) => setGPhone(e.target.value.replace(/[^0-9]/g, "").slice(0, 10))}
+                      inputMode="numeric"
+                      autoComplete="off"
+                      maxLength={10}
+                      aria-label="Guest's mobile number"
+                      className={`${INPUT} text-[20px] font-bold tabular-nums`}
+                    />
+                  </label>
+                  {gPhone !== "" && !gPhoneOk && (
+                    <p role="alert" className="mt-1.5 text-[14px] font-medium text-red-700">
+                      Type all 10 digits of the mobile number.
+                    </p>
+                  )}
+                  <label className="mt-2.5 block">
+                    <span className="text-[13px] font-medium text-[#5f5544]">Guest's name (if the guest gives it)</span>
+                    <input
+                      value={gName}
+                      onChange={(e) => setGName(asciiText(e.target.value, 30))}
+                      autoComplete="off"
+                      autoCapitalize="characters"
+                      maxLength={30}
+                      aria-label="Guest's name"
+                      className={INPUT}
+                    />
+                  </label>
+                </div>
+              )}
               {!canBill && (
                 <div role="alert" className="mt-2 rounded-lg bg-red-50 px-3 py-2 text-[14.5px] font-medium text-red-800">
                   {tblRec?.st === 2
@@ -1751,7 +1805,12 @@ export default function KotStaffApp({ code }: { code: string }) {
             <ul className="mt-3 list-disc space-y-1 pl-6 pr-1 text-[13.5px] text-[#5f5544]">
               <li>The bill is made and printed on the hotel computer.</li>
               <li>After the bill, this table takes no new KOT until the bill is settled at the counter.</li>
-              <li>{discOk ? "The guest's name" : "A discount or the guest's name"} can be put only on the hotel computer.</li>
+              {!(discOk && gOk) && (
+                <li>
+                  {discOk ? "The guest's name" : gOk ? "A discount" : "A discount or the guest's name"} can be put only on the hotel computer.
+                </li>
+              )}
+              {gOk && <li>The guest's number goes only to the hotel computer. This phone does not keep it.</li>}
             </ul>
             {lines.length > 0 && (
               <div role="alert" className="mt-3 rounded-xl border border-red-200 bg-red-50 px-3.5 py-3 text-[14.5px] font-medium text-red-800">
@@ -1763,8 +1822,8 @@ export default function KotStaffApp({ code }: { code: string }) {
                 Hotel computer is offline — the bill cannot be made now
               </div>
             )}
-            <button type="button" disabled={!canBill || lines.length > 0 || discBad} onClick={sendBill} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-              {discBad ? "Type the discount %" : isDisc ? `Make bill — ${discN}% discount` : "Make bill"}
+            <button type="button" disabled={!canBill || lines.length > 0 || discBad || gBad} onClick={sendBill} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+              {discBad ? "Type the discount %" : gBad ? "Type the guest's mobile number" : isDisc ? `Make bill — ${discN}% discount` : "Make bill"}
             </button>
             <button type="button" onClick={() => go(target ? "items" : "room")} className={`${BTN_PLAIN} mt-3`}>
               Back

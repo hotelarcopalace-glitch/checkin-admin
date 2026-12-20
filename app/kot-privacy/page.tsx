@@ -74,7 +74,9 @@ export default function KotPrivacyPage() {
           numbers, the names of the waiters, and the occupied rooms with the guest&apos;s name and the number of
           guests. It sends, to your hotel: the orders you enter (room or table, items, quantities, notes), your
           name as the sender, and bill or settlement requests with the amount and the way it was settled (for
-          example cash, card, room credit; a cheque or reference number if you type one). The app does not take
+          example cash, card, room credit; a cheque or reference number if you type one). Where the hotel has
+          switched it on, a bill request can also carry the guest&apos;s mobile number and name that you type;
+          they go to the hotel&apos;s computer for that bill and are not saved on the phone. The app does not take
           payments and never asks for card numbers, UPI PINs or bank details.
         </P>
         <P>
