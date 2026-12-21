@@ -14,8 +14,9 @@ export const dynamic = "force-dynamic";
  *         "tables":[[outlet,table,0|1|2]]}   (outlets may carry a third value: flags R T P Q)
  *                                                                     -> {"ok":true}
  * GET /api/kot/<code>/state?h=<hash>   from a phone, header X-Staff-Key
- *        -> {"ok":true,"online":bool,"hash":"..","state":{...}}   state only when h is not the
- *           current hash; "state":null when the server holds none.
+ *        -> {"ok":true,"online":bool,"hash":"..","clk":n,"state":{...}}   state only when h is not the
+ *           current hash; "state":null when the server holds none. clk = the hotel computer's clock now,
+ *           in seconds of its day (-1 = not known).
  *
  * The state has guest names: memory only, never logged.
  */
@@ -35,7 +36,7 @@ export async function GET(req: Request, ctx: KotCtx) {
   if (typeof code !== "string") return code;
   const have = new URL(req.url).searchParams.get("h") ?? "";
   const s = kotGetState(code);
-  const head = `{"ok":true,"online":${s.online ? "true" : "false"},"hash":${JSON.stringify(s.hash)}`;
+  const head = `{"ok":true,"online":${s.online ? "true" : "false"},"hash":${JSON.stringify(s.hash)},"clk":${s.clk}`;
   // the state is kept as JSON text: it goes out as it is, without being parsed again
   const tail = s.state === null ? `,"state":null}` : have === s.hash ? "}" : `,"state":${s.state}}`;
   return new NextResponse(head + tail, {

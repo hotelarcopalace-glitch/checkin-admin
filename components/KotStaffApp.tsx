@@ -10,7 +10,8 @@ import KotAppStart, { KOT_LAST, KotInstallHint } from "@/components/KotAppStart"
  * answers with the KOT number, which is shown here.
  *
  * What the phone keeps (localStorage, per hotel code): the staff key, who the waiter is, the last
- * outlet and the last 30 orders sent from this phone (room number, number of items, KOT number).
+ * outlet, the last 30 orders sent from this phone (room number, number of items, KOT number), the KOT numbers sent in the last
+ * 24 hours (to show how they stand in the kitchen) and whether the delay tone is on.
  * The hotel's state (menu, occupied rooms WITH guest names) is held in memory only and is gone
  * when the page is closed.
  */
@@ -25,6 +26,9 @@ const RECENT_MAX = 30;
 const RECENT_MS = 12 * 60 * 60 * 1000;
 const STATE_EVERY_MS = 20_000;
 const STATUS_EVERY_MS = 2_000;
+const TICK_MS = 10_000; // how often "how long has it been waiting" is counted again
+const MINE_MAX = 300; // KOTs remembered as sent from this phone
+const MINE_MS = 24 * 60 * 60 * 1000;
 
 type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
@@ -41,6 +45,13 @@ type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
 type Tbl = { o: string; no: string; st: number; amt: number };
 type Kot = { o: string; t: string; no: string; amt: number; tm: string; it: string };
+/**
+ * A KOT the kitchen has not released yet, as the hotel's kitchen display (KOTHNK) lists it. k: "T" table / "R" room, p: its number,
+ * tm: the KOT's time "HH:MM" on the hotel computer's clock, it: its lines ("2 TEA", "1 TOAST (butter)").
+ */
+type Pend = { o: string; k: string; p: string; no: string; tm: string; it: string[] };
+/** A KOT sent from this phone: "<outlet>\n<KOT no>", and when. */
+type Mine = { k: string; at: number };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
 type Waiter = Named & { o: string };
 /** A payment mode a bill can be settled in from the phone. k: "1" cash, "3" card, "6" bank transfer (or the hotel's own mode), "7" e-wallet. */
@@ -51,6 +62,8 @@ type Menu = {
   hotel: string; outlets: Outlet[]; groups: Named[]; items: Item[]; rooms: Room[]; waiters: Waiter[]; tables: Tbl[]; pay: Pay[]; btc: Btc[]; hc: Btc[]; kots: Kot[];
   dmax: number; // highest discount % a phone may put on a bill (0 = none)
   amax: number; // highest allowance (Rs.) a phone may give in a settlement (0 = none)
+  pend: Pend[] | null; // the KOTs waiting in the kitchen; null = this hotel's program does not send them
+  dly: [number, number]; // minutes after which a KOT is "delayed", and minutes after that for "repeat delay" (0 = no delay time set)
 };
 
 type OrderBody = {
@@ -89,6 +102,7 @@ type RecSt = "send" | "wait" | "done" | "fail" | "lost" | "neterr";
 type Rec = {
   cid: string; id: string; at: number; room: string; tbl?: string; n: number; st: RecSt; kot: string; msg: string;
   bill?: boolean; amt?: string; body?: OrderBody;
+  o?: string; // the outlet it was sent to
   stl?: boolean; pmn?: string; // a settlement, and the payment mode's name
   bal?: string; // a part payment: what stays due on the bill after it
   cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
@@ -108,7 +122,7 @@ function whereOf(r: { room: string; tbl?: string }): string {
 }
 
 type Line = { q: number; m: string };
-type View = "room" | "items" | "review" | "bill" | "shift" | "settle" | "sent" | "recent" | "who";
+type View = "room" | "items" | "review" | "bill" | "shift" | "settle" | "sent" | "recent" | "status" | "who";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -172,6 +186,16 @@ function toMenu(raw: unknown): Menu {
       .filter((x) => /^[12367]$/.test(x.k) && x.n),
     dmax: typeof s.dmax === "number" && s.dmax > 0 ? s.dmax : 0,
     amax: typeof s.amax === "number" && s.amax > 0 ? s.amax : 0,
+    // the KOTs waiting in the kitchen (the list is there, even empty, only when the hotel's program sends it)
+    pend: Array.isArray(s.pend)
+      ? rowsOf(s.pend)
+          .map((e) => ({
+            o: str(e[0]), k: str(e[1]).toUpperCase() === "R" ? "R" : "T", p: str(e[2]).toUpperCase(), no: kotNo(str(e[3])), tm: str(e[4]),
+            it: str(e[5]).split("|").map((x) => x.trim()).filter(Boolean),
+          }))
+          .filter((x) => x.o && x.p && x.no)
+      : null,
+    dly: Array.isArray(s.dly) ? [Math.max(0, Number(s.dly[0]) || 0), Math.max(0, Number(s.dly[1]) || 0)] : [0, 0],
     btc: rowsOf(s.btc)
       .map((e) => ({ c: str(e[0]).toUpperCase(), n: str(e[1]) }))
       .filter((x) => /^[0-9A-F]{4}$/.test(x.c) && x.n),
@@ -193,6 +217,59 @@ function toMenu(raw: unknown): Menu {
       .map((e) => ({ no: str(e[0]), name: str(e[1]), pax: str(e[2]) }))
       .filter((x) => x.no),
   };
+}
+
+/** A KOT number as both sides write it: trimmed, capitals, a plain number without leading zeros. */
+function kotNo(v: string): string {
+  const s = v.trim().toUpperCase();
+  return /^[0-9]+$/.test(s) ? String(Number(s)) : s;
+}
+
+/** Minutes -> "0:07", "1:25" (as the kitchen display writes it). */
+function hhmm(min: number): string {
+  const m = Math.max(0, Math.floor(min));
+  return `${Math.floor(m / 60)}:${String(m % 60).padStart(2, "0")}`;
+}
+
+/**
+ * How a waiting KOT stands, as the hotel's kitchen display colours it: 0 fresh, 1 getting on, 2 "Order Delay", 3 "Repeat Delay".
+ * d = the hotel's "Delay order in Minute", r = its "Repeat Delay order"; d = 0 means no delay time is set.
+ */
+function bandOf(min: number, d: number, r: number): number {
+  if (d <= 0) return 1;
+  if (min > d + r) return 3;
+  if (min > d) return 2;
+  return min <= d * 0.5 ? 0 : 1;
+}
+
+type Tone = { ctx: AudioContext | null; wait: number };
+
+/** Short beeps: two for "Order Delay" (level 2), three higher ones for "Repeat Delay" (level 3). False when the phone would not play. */
+function playTone(t: Tone, level: number): boolean {
+  const ctx = t.ctx;
+  if (!ctx || ctx.state !== "running") return false;
+  try {
+    const n = level >= 3 ? 3 : 2;
+    const hz = level >= 3 ? 1175 : 880;
+    const t0 = ctx.currentTime + 0.05;
+    for (let i = 0; i < n; i++) {
+      const o = ctx.createOscillator();
+      const g = ctx.createGain();
+      o.type = "square";
+      o.frequency.value = hz;
+      const a = t0 + i * 0.32;
+      g.gain.setValueAtTime(0.0001, a);
+      g.gain.exponentialRampToValueAtTime(0.35, a + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.0001, a + 0.22);
+      o.connect(g);
+      g.connect(ctx.destination);
+      o.start(a);
+      o.stop(a + 0.24);
+    }
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 function money(n: number): string {
@@ -300,6 +377,16 @@ export default function KotStaffApp({ code }: { code: string }) {
   const statusBusy = useRef(false);
   const tryRef = useRef<{ sig: string; cid: string } | null>(null); // the order not yet answered
 
+  // the KOTs waiting in the kitchen ("Status"): which of them this phone sent, the hotel computer's clock, the delay tone
+  const [mine, setMine] = useState<Mine[]>([]);
+  const [tick, setTick] = useState(0);
+  const [stAll, setStAll] = useState(false); // Status lists every waiting KOT, not only this phone's
+  const [snd, setSnd] = useState(true);
+  const sndRef = useRef(true);
+  const clkRef = useRef<{ sec: number; at: number } | null>(null); // the hotel's clock (seconds of its day) at a moment of this phone's
+  const toneRef = useRef<Tone>({ ctx: null, wait: 0 });
+  const toldRef = useRef<Record<string, number>>({}); // KOT -> the delay level a tone was already given for
+
   /* ---- start: the staff key from the "#" part, then what this phone remembers ---- */
   useEffect(() => {
     if (!code) {
@@ -344,6 +431,16 @@ export default function KotStaffApp({ code }: { code: string }) {
           .map((r) => (r.st === "send" ? { ...r, st: "neterr" as RecSt } : r))
           .slice(0, RECENT_MAX)
       );
+    }
+    const mineOld = lsJson<Mine[]>(K + ":mine");
+    if (Array.isArray(mineOld)) {
+      setMine(mineOld.filter((m) => m && typeof m.k === "string" && typeof m.at === "number" && now - m.at < MINE_MS).slice(0, MINE_MAX));
+    }
+    const told = lsJson<Record<string, number>>(K + ":told");
+    if (told && typeof told === "object" && !Array.isArray(told)) toldRef.current = told;
+    if (lsGet(K + ":snd") === "off") {
+      setSnd(false);
+      sndRef.current = false;
     }
     setReady(true);
     return () => window.removeEventListener("hashchange", onHash);
@@ -390,6 +487,9 @@ export default function KotStaffApp({ code }: { code: string }) {
       if (!r.ok || !r.j) return;
       setNet(true);
       setOnline(r.j.online === true);
+      // the hotel computer's clock: "how long has this KOT been waiting" is counted on it, as its kitchen display does
+      const clk = Number(r.j.clk);
+      if (Number.isFinite(clk) && clk >= 0) clkRef.current = { sec: clk, at: Date.now() };
       if (!("state" in r.j)) {
         setNoState(false); // unchanged
       } else if (typeof r.j.state === "object" && r.j.state !== null) {
@@ -425,6 +525,8 @@ export default function KotStaffApp({ code }: { code: string }) {
         if (o && typeof o.id === "string" && o.st !== "wait") got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg), amt: str(o.amt) });
       }
       if (got.size === 0) return;
+      // the hotel sends its tables and its kitchen list again right after an order: fetch them soon, not at the next round
+      for (const ms of [2500, 8000]) setTimeout(() => void loadState(), ms);
       setRecent((list) =>
         list.map((x) => {
           const o = x.st === "wait" ? got.get(x.id) : undefined;
@@ -438,7 +540,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     } finally {
       statusBusy.current = false;
     }
-  }, [skey, call]);
+  }, [skey, call, loadState]);
 
   useEffect(() => {
     if (!skey) return;
@@ -480,7 +582,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         const old = list.find((r) => r.cid === cid);
         const rec: Rec = {
           cid, id: old?.id ?? "", at: old?.at ?? Date.now(), room: body.room ?? "", tbl: body.table || undefined,
-          n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body,
+          n: body.items.reduce((a, i) => a + i.q, 0), st: "send", kot: "", msg: "", bill: body.bill || undefined, body, o: body.outlet,
           stl: body.settle || undefined, pmn: old?.pmn, hcn: body.hc ? old?.hcn ?? "House" : undefined,
           cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
           sft: body.shift ? body.to : undefined,
@@ -661,6 +763,147 @@ export default function KotStaffApp({ code }: { code: string }) {
     setView(v);
     window.scrollTo(0, 0);
   }, []);
+
+  /* ---- Status: the KOTs waiting in the kitchen, and the delay tone ---- */
+  // a KOT this phone sent and the hotel saved is "mine" (a long order is saved as several KOTs: "101,102")
+  useEffect(() => {
+    if (!ready) return;
+    const add = new Map<string, number>();
+    for (const r of recent) {
+      if (r.st !== "done" || r.bill || r.stl || r.sft || !r.o || !r.kot) continue;
+      for (const k of r.kot.split(",")) {
+        const n = kotNo(k);
+        if (n) add.set(r.o + "\n" + n, r.at);
+      }
+    }
+    setMine((list) => {
+      const now = Date.now();
+      const have = new Set(list.map((m) => m.k));
+      const fresh = [...add].filter(([k, at]) => !have.has(k) && now - at < MINE_MS).map(([k, at]) => ({ k, at }));
+      const kept = list.filter((m) => now - m.at < MINE_MS);
+      if (fresh.length === 0 && kept.length === list.length) return list;
+      return [...fresh, ...kept].slice(0, MINE_MAX);
+    });
+  }, [recent, ready]);
+
+  useEffect(() => {
+    if (ready && code) lsSet(K + ":mine", JSON.stringify(mine));
+  }, [mine, ready, code, K]);
+
+  // the waiting time is counted again every few seconds while something waits
+  const hasPend = (menu?.pend?.length ?? 0) > 0;
+  useEffect(() => {
+    if (!hasPend) return;
+    const again = () => {
+      if (!document.hidden) setTick(Date.now());
+    };
+    const t = setInterval(again, TICK_MS);
+    document.addEventListener("visibilitychange", again);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", again);
+    };
+  }, [hasPend]);
+
+  const pendNow = useMemo(() => {
+    if (!menu?.pend) return [];
+    const c = clkRef.current;
+    const d = new Date(tick || Date.now());
+    // the hotel computer's clock when it is known, this phone's otherwise
+    const sec = c ? c.sec + (Date.now() - c.at) / 1000 : d.getHours() * 3600 + d.getMinutes() * 60 + d.getSeconds();
+    const nowMin = Math.floor((((sec % 86400) + 86400) % 86400) / 60);
+    const own = new Set(mine.map((m) => m.k));
+    const [dl, rp] = menu.dly;
+    return menu.pend
+      .map((x) => {
+        const m = /^([0-9]{1,2}):([0-9]{2})/.exec(x.tm);
+        let min = m ? nowMin - (Number(m[1]) * 60 + Number(m[2])) : 0;
+        if (min < -720) min += 1440; // ordered before midnight
+        if (min < 0) min = 0;
+        const key = x.o + "\n" + x.no;
+        return { ...x, key, min, band: bandOf(min, dl, rp), mine: own.has(key) };
+      })
+      .sort((a, b) => b.min - a.min || a.no.localeCompare(b.no, undefined, { numeric: true }));
+  }, [menu, mine, tick]);
+  const myPend = useMemo(() => pendNow.filter((x) => x.mine), [pendNow]);
+  const myLate = useMemo(() => myPend.filter((x) => x.band >= 2), [myPend]);
+
+  /** The delay tone (and a vibration where the phone has one). A phone that will not play yet plays it at the next touch. */
+  const alarm = useCallback((level: number) => {
+    if (!sndRef.current) return;
+    try {
+      navigator.vibrate?.(level >= 3 ? [250, 120, 250, 120, 250] : [250, 120, 250]);
+    } catch {
+      /* no vibration on this phone */
+    }
+    const t = toneRef.current;
+    if (playTone(t, level)) return;
+    t.wait = level;
+    if (t.ctx) {
+      void t.ctx
+        .resume()
+        .then(() => {
+          if (t.wait && playTone(t, t.wait)) t.wait = 0;
+        })
+        .catch(() => undefined);
+    }
+  }, []);
+
+  // a phone plays sound only after the screen was touched once: the first touch gets the tone ready
+  useEffect(() => {
+    const unlock = () => {
+      const t = toneRef.current;
+      try {
+        if (!t.ctx) {
+          const AC = window.AudioContext ?? (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+          if (!AC) return;
+          t.ctx = new AC();
+        }
+        const ctx = t.ctx;
+        const late = () => {
+          if (t.wait && sndRef.current && playTone(t, t.wait)) t.wait = 0;
+        };
+        if (ctx.state === "running") late();
+        else void ctx.resume().then(late).catch(() => undefined);
+      } catch {
+        /* no sound on this phone */
+      }
+    };
+    window.addEventListener("pointerdown", unlock);
+    window.addEventListener("keydown", unlock);
+    return () => {
+      window.removeEventListener("pointerdown", unlock);
+      window.removeEventListener("keydown", unlock);
+    };
+  }, []);
+
+  // one tone when an order of this phone becomes "Order Delay", one more when it becomes "Repeat Delay"
+  useEffect(() => {
+    if (!ready || !menu?.pend) return;
+    const told = toldRef.current;
+    const next: Record<string, number> = {};
+    let level = 0;
+    for (const x of myPend) {
+      const was = told[x.key] ?? 0;
+      const lvl = x.band >= 2 ? x.band : 0;
+      if (lvl > was) level = Math.max(level, lvl);
+      next[x.key] = Math.max(was, lvl);
+    }
+    const a = JSON.stringify(next);
+    if (a !== JSON.stringify(told)) {
+      toldRef.current = next;
+      lsSet(K + ":told", a);
+    }
+    if (level > 0) alarm(level);
+  }, [myPend, ready, menu, K, alarm]);
+
+  const pickSnd = (on: boolean) => {
+    setSnd(on);
+    sndRef.current = on;
+    lsSet(K + ":snd", on ? "on" : "off");
+    toneRef.current.wait = 0;
+    if (on) alarm(2); // so that the waiter hears what it sounds like
+  };
 
   const setQty = (c: string, d: number) => {
     const cur = cart[c];
@@ -1008,7 +1251,12 @@ export default function KotStaffApp({ code }: { code: string }) {
     { v: "items", label: "2 Items", on: canItems },
     { v: "review", label: "3 Review", on: canReview },
     { v: "recent", label: "Recent", on: true },
+    // how this phone's orders stand in the kitchen: only with a hotel program that sends it
+    ...(menu.pend ? [{ v: "status" as View, label: myPend.length > 0 ? `Status ${myPend.length}` : "Status", on: true }] : []),
   ];
+  const placeOf = (x: { k: string; p: string }) => (x.k === "R" ? `Room ${x.p}` : `Table ${x.p}`);
+  const stList = stAll ? pendNow : myPend;
+  const [dlyMin, rptMin] = menu.dly;
 
   return (
     <main className={`min-h-dvh bg-[#f6f2ea] text-[#241d12] ${view === "items" ? "pb-32" : "pb-12"}`}>
@@ -1031,14 +1279,20 @@ export default function KotStaffApp({ code }: { code: string }) {
             {me.n}
           </button>
         </div>
-        <div className="mx-auto mt-2 grid max-w-xl grid-cols-4 gap-1 rounded-full bg-white/10 p-1 text-[12.5px]">
+        <div className={`mx-auto mt-2 grid max-w-xl gap-1 rounded-full bg-white/10 p-1 ${steps.length > 4 ? "grid-cols-5 text-[12px]" : "grid-cols-4 text-[12.5px]"}`}>
           {steps.map((s) => (
             <button
               key={s.v}
               type="button"
               disabled={!s.on}
               onClick={() => go(s.v)}
-              className={`rounded-full py-2 font-medium ${view === s.v ? "bg-[#ef9f27] text-[#1c1710]" : "text-white/80 disabled:text-white/30"}`}
+              className={`whitespace-nowrap rounded-full py-2 font-medium ${
+                view === s.v
+                  ? "bg-[#ef9f27] text-[#1c1710]"
+                  : s.v === "status" && myLate.length > 0
+                    ? "bg-red-600 text-white"
+                    : "text-white/80 disabled:text-white/30"
+              }`}
             >
               {s.label}
             </button>
@@ -1054,6 +1308,24 @@ export default function KotStaffApp({ code }: { code: string }) {
               &times;
             </button>
           </div>
+        )}
+
+        {/* an order of this phone is late in the kitchen: said on every screen */}
+        {myLate.length > 0 && view !== "status" && (
+          <button
+            type="button"
+            onClick={() => go("status")}
+            className="mb-3 flex w-full items-center gap-2 rounded-xl bg-red-600 px-3.5 py-3 text-left text-[14.5px] font-semibold text-white shadow-sm active:bg-red-700"
+          >
+            <span className="min-w-0 flex-1">
+              {myLate.length === 1
+                ? `${placeOf(myLate[0])} · KOT ${myLate[0].no} is delayed (${hhmm(myLate[0].min)})`
+                : `${myLate.length} of your orders are delayed in the kitchen`}
+            </span>
+            <span aria-hidden className="shrink-0 text-lg leading-none">
+              &rsaquo;
+            </span>
+          </button>
         )}
 
         {/* ---------------- Step 1: room ---------------- */}
@@ -2425,9 +2697,16 @@ export default function KotStaffApp({ code }: { code: string }) {
                 </button>
               </>
             ) : active?.st === "done" ? (
-              <button type="button" onClick={newOrder} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
-                New order
-              </button>
+              <>
+                <button type="button" onClick={newOrder} className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}>
+                  New order
+                </button>
+                {menu.pend && !active.bill && !active.stl && !active.sft && !active.cmp && !active.hcn && (
+                  <button type="button" onClick={() => go("status")} className={`${BTN_PLAIN} mt-3`}>
+                    Order status in the kitchen
+                  </button>
+                )}
+              </>
             ) : (
               <>
                 {(active?.st === "fail" || active?.st === "neterr") && (
@@ -2452,6 +2731,100 @@ export default function KotStaffApp({ code }: { code: string }) {
                 )}
               </>
             )}
+          </>
+        )}
+
+        {/* ---------------- status: the KOTs waiting in the kitchen ---------------- */}
+        {view === "status" && menu.pend && (
+          <>
+            <div className="flex items-start gap-2">
+              <div className="min-w-0 flex-1">
+                <h2 className="text-[18px] font-semibold">Orders in the kitchen</h2>
+                <p className="text-[12.5px] text-[#7a6f5c]">
+                  {dlyMin > 0
+                    ? `Delay after ${dlyMin} min${rptMin > 0 ? ` · repeat delay after ${dlyMin + rptMin} min` : ""}`
+                    : "No delay time is set at the hotel."}
+                </p>
+              </div>
+              <button
+                type="button"
+                onClick={() => pickSnd(!snd)}
+                aria-pressed={snd}
+                className={`shrink-0 rounded-full px-3.5 py-2 text-[13px] font-semibold ring-1 ${
+                  snd ? "bg-[#1c1710] text-white ring-[#1c1710]" : "bg-white text-[#6b604d] ring-[#d9cdb8]"
+                }`}
+              >
+                {snd ? "Tone on" : "Tone off"}
+              </button>
+            </div>
+            <div role="tablist" aria-label="Which orders" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#e9e1d1] p-1">
+              {[false, true].map((all) => (
+                <button
+                  key={all ? "all" : "mine"}
+                  type="button"
+                  role="tab"
+                  aria-selected={stAll === all}
+                  onClick={() => setStAll(all)}
+                  className={`rounded-lg py-2.5 text-[15px] font-semibold ${stAll === all ? "bg-white text-[#1c1710] shadow-sm" : "text-[#6b604d]"}`}
+                >
+                  {all ? `All orders (${pendNow.length})` : `My orders (${myPend.length})`}
+                </button>
+              ))}
+            </div>
+            {!online && (
+              <p role="alert" className="mt-3 rounded-lg bg-red-50 px-3 py-2 text-[13.5px] font-medium text-red-800">
+                Hotel computer is offline — this list is as it was when it last answered.
+              </p>
+            )}
+            {stList.length === 0 ? (
+              <div className="mt-8 text-center">
+                <p className="text-[16px] font-semibold text-[#5f5544]">{stAll ? "No order pending" : "No order of this phone is waiting in the kitchen"}</p>
+                <p className="mx-auto mt-2 max-w-sm text-[13.5px] leading-relaxed text-[#7a6f5c]">
+                  An order shows here from the moment its KOT is saved until the kitchen releases it or its bill is made.
+                </p>
+              </div>
+            ) : (
+              <ul className="mt-3 space-y-3">
+                {stList.map((x) => {
+                  const head =
+                    x.band >= 3 ? "bg-red-800 text-white" : x.band === 2 ? "bg-red-600 text-white" : x.band === 1 ? "bg-[#ef9f27] text-[#1c1710]" : "bg-emerald-600 text-white";
+                  const olt = menu.outlets.length > 1 ? menu.outlets.find((o) => o.c === x.o)?.n : "";
+                  return (
+                    <li key={x.key} className={`overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ${x.band >= 2 ? "ring-red-300" : "ring-black/5"}`}>
+                      <div className={`flex items-center gap-3 px-3.5 py-2.5 ${head}`}>
+                        <span className="min-w-0 flex-1">
+                          <span className="block truncate text-[18px] font-bold leading-tight">{placeOf(x)}</span>
+                          <span className="block truncate text-[12.5px] opacity-90">
+                            KOT {x.no} · {x.tm}
+                            {olt ? ` · ${olt}` : ""}
+                            {stAll && x.mine ? " · yours" : ""}
+                          </span>
+                        </span>
+                        <span className="shrink-0 text-right">
+                          <span className="block text-[22px] font-bold tabular-nums leading-none">{hhmm(x.min)}</span>
+                          <span className="mt-0.5 block text-[10.5px] font-bold uppercase tracking-wide">
+                            {x.band >= 3 ? "Repeat delay" : x.band === 2 ? "Order delay" : "Waiting"}
+                          </span>
+                        </span>
+                      </div>
+                      {x.it.length > 0 && (
+                        <ul className="px-3.5 py-2 text-[15px] leading-snug">
+                          {x.it.map((l, i) => (
+                            <li key={i} className="break-words py-0.5">
+                              {l}
+                            </li>
+                          ))}
+                        </ul>
+                      )}
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+            <p className="mt-4 text-[12px] leading-relaxed text-[#7a6f5c]">
+              The time is counted on the hotel computer&apos;s clock, as on its kitchen display. The tone sounds for your own orders, once at
+              Order Delay and once at Repeat Delay, while this app is open on the screen.
+            </p>
           </>
         )}
 

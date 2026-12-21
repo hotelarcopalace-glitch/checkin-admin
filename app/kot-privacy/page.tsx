@@ -58,7 +58,11 @@ export default function KotPrivacyPage() {
         <L>
           <li>the code and the staff key of your hotel (from the staff QR);</li>
           <li>the name you picked on the &quot;Who are you?&quot; screen and the outlet you used last;</li>
-          <li>a short list of the orders you sent recently, so that you can see their KOT numbers.</li>
+          <li>
+            a short list of the orders you sent recently, so that you can see their KOT numbers and how they stand
+            in the kitchen;
+          </li>
+          <li>whether the delay tone is switched on.</li>
         </L>
         <P>
           This stays on the phone and is not sent to us, except the staff key and your name, which go with each
@@ -71,8 +75,8 @@ export default function KotPrivacyPage() {
         <P>
           The phone and the hotel&apos;s computer talk to each other through our server at checkin.co.in. Through
           it the app receives, from your hotel: the hotel&apos;s name, its outlets, menu items and rates, table
-          numbers, the names of the waiters, and the occupied rooms with the guest&apos;s name and the number of
-          guests. It sends, to your hotel: the orders you enter (room or table, items, quantities, notes), your
+          numbers, the names of the waiters, the occupied rooms with the guest&apos;s name and the number of
+          guests, and the orders still waiting in the kitchen (table or room, KOT number, time and items). It sends, to your hotel: the orders you enter (room or table, items, quantities, notes), your
           name as the sender, and bill or settlement requests with the amount and the way it was settled (for
           example cash, card, room credit; a cheque or reference number if you type one). Where the hotel has
           switched it on, a bill request can also carry the guest&apos;s mobile number and name that you type;

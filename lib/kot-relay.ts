@@ -147,6 +147,8 @@ type Hotel = {
   finished: Map<string, Finished>;
   cids: Map<string, string>; // client id -> order id (so a repeated POST makes no second order)
   polls: Set<() => void>; // long polls waiting for an order
+  clk: number; // the hotel computer's own clock when it last polled, in seconds of its day (-1 = not told)
+  clkAt: number; // when (this server's time) it said so
 };
 
 const g = globalThis as unknown as { __kotRelay?: Map<string, Hotel>; __kotSweep?: number };
@@ -320,7 +322,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax, bill: false, waiter, by, items, note, ...none, compl, croom, hc: hcIn.toUpperCase() };
 }
 
-const STATE_LISTS: [name: string, max: number, min: number][] = [
+const STATE_LISTS: [name: string, max: number, min: number, text?: number][] = [
   // [code, name, flags]: R = room KOT, T = table KOT, P = asks persons at a table, Q = persons compulsory, B = table bill from the phone,
   // S = bill settlement from the phone, X = transaction id + RRN compulsory in a settlement, A = a settlement may be a part payment,
   // C = a settlement may be Room Credit, D = a settlement may be B.T.C.,
@@ -339,6 +341,11 @@ const STATE_LISTS: [name: string, max: number, min: number][] = [
   ["btc", 1500, 2], // [account code, name]: the accounts a phone may bill a table's bill to (B.T.C.)
   ["kots", 1500, 4], // [outlet code, table no, KOT no, amount, time, items]: the running KOTs of tables (one may be shifted)
   ["hc", 300, 2], // [code, name]: the names (staff / owner) a House Consumption KOT may be made in
+  // [outlet code, "T" table / "R" room, table or room no, KOT no, time "HH:MM", items "2 TEA|1 TOAST (butter)"]: the KOTs the kitchen
+  // has not released yet, as the hotel's kitchen display lists them. A phone shows the ones it sent, how long each has been
+  // waiting (on the hotel's clock, see clk) and sounds a tone when one is delayed (state.dly). Present, even empty, only when
+  // the hotel program sends it.
+  ["pend", 800, 5, 400],
   ["pay", 80, 3], // [kind "1" cash / "2" cheque or DD / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
 ];
 
@@ -359,7 +366,7 @@ function checkState(s: Record<string, unknown>): StateSets | string {
     const v = s[k];
     if (v !== undefined && (typeof v !== "string" || v.length > 80 || !ASCII_RE.test(v))) return `${k}: bad text`;
   }
-  for (const [name, max, min] of STATE_LISTS) {
+  for (const [name, max, min, text] of STATE_LISTS) {
     const list = s[name];
     if (list === undefined) continue;
     if (!Array.isArray(list)) return `${name}: must be a list`;
@@ -369,7 +376,7 @@ function checkState(s: Record<string, unknown>): StateSets | string {
       if (!Array.isArray(e) || e.length < min || e.length > 8) return `${name}[${i}]: bad entry`;
       for (const v of e) {
         if (typeof v === "string") {
-          if (v.length > 80 || !ASCII_RE.test(v)) return `${name}[${i}]: text too long or not printable ASCII`;
+          if (v.length > (text ?? 80) || !ASCII_RE.test(v)) return `${name}[${i}]: text too long or not printable ASCII`;
         } else if (typeof v !== "number" || !Number.isFinite(v)) {
           return `${name}[${i}]: bad value`;
         }
@@ -380,6 +387,11 @@ function checkState(s: Record<string, unknown>): StateSets | string {
   for (const [k, top] of [["dmax", 100], ["amax", 9999999]] as const) {
     const v = s[k];
     if (v !== undefined && (typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > top)) return `${k}: bad value`;
+  }
+  // dly = [minutes after which a KOT is "delayed", minutes after that for "repeat delay"]; absent or 0 = no delay alarm
+  if (s.dly !== undefined) {
+    const d = s.dly;
+    if (!Array.isArray(d) || d.length !== 2 || d.some((v) => typeof v !== "number" || !Number.isFinite(v) || v < 0 || v > 999)) return "dly: bad value";
   }
   const col = (name: string) => (Array.isArray(s[name]) ? (s[name] as unknown[][]) : []);
   const flagged = (a: string, b: string) =>
@@ -538,7 +550,7 @@ function hotel(code: string, now: number): Hotel {
     h = {
       created: now, lastSeen: 0, state: null, stateAt: 0, hash: "",
       outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), discs: new Set(), gphones: new Set(), allows: new Set(), compls: new Set(), houses: new Set(), hcs: new Set(), shifts: new Set(), kshifts: new Set(), kots: new Set(), dmax: 0, amax: 0, items: new Set(),
-      pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(),
+      pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(), clk: -1, clkAt: 0,
     };
     store.set(code, h);
     guard(h);
@@ -636,6 +648,20 @@ export function kotWaitForOrder(code: string, ms: number, signal: AbortSignal): 
   });
 }
 
+/**
+ * The hotel computer's own clock ("HHMMSS"), sent with each poll. A KOT's time is written by that clock, so "how long has
+ * this order been waiting" is counted on it and not on the phone's (the hotel's kitchen display does the same).
+ */
+export function kotSetClock(code: string, tm: string) {
+  if (!/^[0-2][0-9][0-5][0-9][0-5][0-9]$/.test(tm)) return;
+  const sec = Number(tm.slice(0, 2)) * 3600 + Number(tm.slice(2, 4)) * 60 + Number(tm.slice(4, 6));
+  if (sec >= 86400) return;
+  const now = Date.now();
+  const h = hotel(code, now);
+  h.clk = sec;
+  h.clkAt = now;
+}
+
 export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string; amt: string };
 
 /** Validates the results the hotel posts; returns the cleaned list or an error text. */
@@ -681,12 +707,14 @@ export function kotPutResults(code: string, results: KotResultIn[]) {
 /* ------------------------------------------------------------------ staff side */
 
 /** For a phone: is the hotel online, and its state (JSON text) with the hash of it. */
-export function kotGetState(code: string): { online: boolean; hash: string; state: string | null } {
+export function kotGetState(code: string): { online: boolean; hash: string; state: string | null; clk: number } {
   const now = Date.now();
   sweep(now);
   const h = store.get(code);
-  if (!h) return { online: false, hash: "", state: null };
-  return { online: isOnline(h, now), hash: h.hash, state: h.state };
+  if (!h) return { online: false, hash: "", state: null, clk: -1 };
+  // the hotel computer's clock right now (seconds of its day): what it last said, moved on by the time since; -1 = not known
+  const clk = h.clk >= 0 && now - h.clkAt < 6 * 60 * 60_000 ? Math.floor(h.clk + (now - h.clkAt) / 1000) % 86400 : -1;
+  return { online: isOnline(h, now), hash: h.hash, state: h.state, clk };
 }
 
 /**

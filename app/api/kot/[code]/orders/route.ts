@@ -1,5 +1,5 @@
 import { kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
-import { KOT_MAX_WAIT_S, kotOrders, kotWaitForOrder } from "@/lib/kot-relay";
+import { KOT_MAX_WAIT_S, kotOrders, kotSetClock, kotWaitForOrder } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -9,7 +9,7 @@ export const maxDuration = 60;
 /**
  * Room Service KOT relay (lib/kot-relay.ts): checkin.exe fetches the waiting orders.
  *
- * GET /api/kot/<code>/orders?wait=<0..25>   header X-Hotel-Key
+ * GET /api/kot/<code>/orders?wait=<0..25>&tm=<HHMMSS>   header X-Hotel-Key   (tm = the hotel computer's clock; optional)
  *        -> {"ok":true,"needState":bool,"orders":[{id,cid,age,outlet,room,waiter,by,
  *            items:[{c,q,m}],note}]}
  * LONG POLL: with nothing waiting, the request is held for up to `wait` seconds and answered
@@ -21,7 +21,11 @@ export const maxDuration = 60;
 export async function GET(req: Request, ctx: KotCtx) {
   const code = await kotGate(req, ctx, "hotel", "kot-hotel", 300);
   if (typeof code !== "string") return code;
-  const w = Number(new URL(req.url).searchParams.get("wait") ?? "0");
+  const q = new URL(req.url).searchParams;
+  const w = Number(q.get("wait") ?? "0");
+  // the hotel's own clock: a phone counts on it how long a KOT has been waiting in the kitchen
+  const tm = q.get("tm");
+  if (tm) kotSetClock(code, tm);
   const wait = Number.isFinite(w) ? Math.min(KOT_MAX_WAIT_S, Math.max(0, w)) : 0;
 
   let out = kotOrders(code);
