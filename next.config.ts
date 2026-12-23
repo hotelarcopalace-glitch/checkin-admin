@@ -72,6 +72,16 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
+      // The guest's own page (/r/<code + token>, the link sent at check-in): a private link. No cache, no index,
+      // and the address is never handed to another site.
+      {
+        source: "/r/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+        ],
+      },
       // UPI payment request page: the request is in the "#" part of the link (never sent to us).
       // Keep it out of search engines and do not hand the address to other sites.
       // Owner phone app: the hotel's key may arrive in the "#" part of the link (never sent to us).
