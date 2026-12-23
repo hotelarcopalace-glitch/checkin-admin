@@ -296,7 +296,7 @@ function clock(at: number): string {
 }
 
 const BTN_GOLD =
-  "block w-full rounded-xl bg-[#ef9f27] px-4 py-3.5 text-center text-[17px] font-semibold text-[#1c1710] shadow-sm active:bg-[#d98c1a] disabled:opacity-50";
+  "block w-full rounded-xl bg-[#ef9f27] px-4 py-3.5 text-center text-[17px] font-semibold text-[#2b1d0e] shadow-sm active:bg-[#d98c1a] disabled:opacity-50";
 const BTN_PLAIN =
   "block w-full rounded-xl border border-[#d9cdb8] bg-white px-4 py-3 text-center text-base font-semibold text-[#241d12] active:bg-[#fbf3e0] disabled:opacity-50";
 const INPUT =
@@ -1083,7 +1083,7 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   /* ------------------------------------------------------------------ screens */
 
-  if (!ready) return <main className="min-h-dvh bg-[#f6f2ea]" />;
+  if (!ready) return <main className="min-h-dvh bg-[#e4e7ed]" />;
 
   // no key on this phone for this hotel (a new phone, or the hotel made a new code): the app's start screen
   if (!code || !skey) return <KotAppStart code={code} />;
@@ -1093,11 +1093,11 @@ export default function KotStaffApp({ code }: { code: string }) {
 
   if (!menu) {
     return (
-      <main className="min-h-dvh bg-[#f6f2ea] text-[#241d12]">
-        <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+      <main className="min-h-dvh bg-[#e4e7ed] text-[#241d12]">
+        <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
           <div className="mx-auto max-w-xl">
             <div className="text-[17px] font-semibold">Mobile KOT</div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-white/85">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[12.5px] text-[#2b1d0e]/80">
               <span aria-hidden className={`h-2.5 w-2.5 rounded-full ${dot}`} />
               {dotText}
             </div>
@@ -1139,11 +1139,11 @@ export default function KotStaffApp({ code }: { code: string }) {
     const list = wq ? names.filter((w) => w.n.toLowerCase().includes(wq)) : names;
     const typed = whoName.trim();
     return (
-      <main className="min-h-dvh bg-[#f6f2ea] pb-10 text-[#241d12]">
-        <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+      <main className="min-h-dvh bg-[#e4e7ed] pb-10 text-[#241d12]">
+        <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
           <div className="mx-auto max-w-xl">
             <div className="truncate text-[17px] font-semibold">{menu.hotel || "Mobile KOT"}</div>
-            <div className="text-[11px] uppercase tracking-[0.14em] text-[#efb04e]">Mobile KOT</div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5f1c24]">Mobile KOT</div>
           </div>
         </div>
         <div className="mx-auto max-w-xl p-4">
@@ -1259,13 +1259,13 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [dlyMin, rptMin] = menu.dly;
 
   return (
-    <main className={`min-h-dvh bg-[#f6f2ea] text-[#241d12] ${view === "items" ? "pb-32" : "pb-12"}`}>
+    <main className={`min-h-dvh bg-[#e4e7ed] text-[#241d12] ${view === "items" ? "pb-32" : "pb-12"}`}>
       {/* top: hotel, online / offline, waiter, steps */}
-      <div className="sticky top-0 z-20 bg-[#1c1710] px-3 pb-2 pt-[calc(env(safe-area-inset-top)+10px)] text-white shadow-md">
+      <div className="sticky top-0 z-20 bg-[#ef9f27] px-3 pb-2 pt-[calc(env(safe-area-inset-top)+10px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-2">
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-semibold leading-tight">{menu.hotel || "Mobile KOT"}</div>
-            <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-white/85">
+            <div className="mt-0.5 flex items-center gap-1.5 text-[12px] text-[#2b1d0e]/80">
               <span aria-hidden className={`h-2.5 w-2.5 shrink-0 rounded-full ${dot}`} />
               <span className="truncate">{dotText}</span>
             </div>
@@ -1274,12 +1274,12 @@ export default function KotStaffApp({ code }: { code: string }) {
             type="button"
             onClick={() => go("who")}
             aria-label={`Waiter: ${me.n}. Change`}
-            className="max-w-[42%] shrink-0 truncate rounded-full bg-white/10 px-3 py-2 text-[13px] font-medium active:bg-white/20"
+            className="max-w-[42%] shrink-0 truncate rounded-full bg-white/60 px-3 py-2 text-[13px] font-semibold ring-1 ring-black/5 active:bg-white/90"
           >
             {me.n}
           </button>
         </div>
-        <div className={`mx-auto mt-2 grid max-w-xl gap-1 rounded-full bg-white/10 p-1 ${steps.length > 4 ? "grid-cols-5 text-[12px]" : "grid-cols-4 text-[12.5px]"}`}>
+        <div className={`mx-auto mt-2 grid max-w-xl gap-1 rounded-full bg-white p-1 shadow-sm ring-1 ring-black/5 ${steps.length > 4 ? "grid-cols-5 text-[12px]" : "grid-cols-4 text-[12.5px]"}`}>
           {steps.map((s) => (
             <button
               key={s.v}
@@ -1288,10 +1288,10 @@ export default function KotStaffApp({ code }: { code: string }) {
               onClick={() => go(s.v)}
               className={`whitespace-nowrap rounded-full py-2 font-medium ${
                 view === s.v
-                  ? "bg-[#ef9f27] text-[#1c1710]"
+                  ? "bg-[#5f1c24] text-white shadow-sm"
                   : s.v === "status" && myLate.length > 0
                     ? "bg-red-600 text-white"
-                    : "text-white/80 disabled:text-white/30"
+                    : "text-[#5c5242] disabled:text-[#5c5242]/35"
               }`}
             >
               {s.label}
@@ -1330,7 +1330,7 @@ export default function KotStaffApp({ code }: { code: string }) {
 
         {/* ---------------- Step 1: room ---------------- */}
         {view === "room" && hasRooms && hasTables && (
-          <div role="tablist" aria-label="Room or table" className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-[#e9e1d1] p-1">
+          <div role="tablist" aria-label="Room or table" className="mb-3 grid grid-cols-2 gap-1 rounded-xl bg-[#d3d8e1] p-1">
             {(["room", "table"] as const).map((m) => (
               <button
                 key={m}
@@ -1338,7 +1338,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                 role="tab"
                 aria-selected={tblMode === (m === "table")}
                 onClick={() => pickMode(m)}
-                className={`rounded-lg py-2.5 text-[15px] font-semibold ${tblMode === (m === "table") ? "bg-white text-[#1c1710] shadow-sm" : "text-[#6b604d]"}`}
+                className={`rounded-lg py-2.5 text-[15px] font-semibold ${tblMode === (m === "table") ? "bg-white text-[#2b1d0e] shadow-sm" : "text-[#6b604d]"}`}
               >
                 {m === "room" ? "Rooms" : "Tables"}
               </button>
@@ -1357,7 +1357,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     aria-selected={o.c === curOutlet}
                     onClick={() => pickOutlet(o.c)}
                     className={`shrink-0 whitespace-nowrap rounded-xl px-4 py-2.5 text-[14px] font-semibold ${
-                      o.c === curOutlet ? "bg-[#1c1710] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                      o.c === curOutlet ? "bg-[#5f1c24] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
                     }`}
                   >
                     {o.n || o.c}
@@ -1550,7 +1550,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     aria-selected={o.c === curOutlet}
                     onClick={() => pickOutlet(o.c)}
                     className={`shrink-0 whitespace-nowrap rounded-xl px-4 py-2.5 text-[14px] font-semibold ${
-                      o.c === curOutlet ? "bg-[#1c1710] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                      o.c === curOutlet ? "bg-[#5f1c24] text-white" : "bg-white text-[#5f5544] ring-1 ring-black/10"
                     }`}
                   >
                     {o.n || o.c}
@@ -1585,7 +1585,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     setItemQ("");
                   }}
                   className={`shrink-0 whitespace-nowrap rounded-full px-3.5 py-2 text-[13.5px] font-medium ${
-                    grp === gp.c ? "bg-[#ef9f27] text-[#1c1710]" : "bg-white text-[#5f5544] ring-1 ring-black/10"
+                    grp === gp.c ? "bg-[#ef9f27] text-[#2b1d0e]" : "bg-white text-[#5f5544] ring-1 ring-black/10"
                   }`}
                 >
                   {gp.n || gp.c}
@@ -1636,7 +1636,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                               type="button"
                               aria-label={`One more ${it.n}`}
                               onClick={() => setQty(it.c, 1)}
-                              className="h-11 w-11 rounded-full bg-[#ef9f27] text-2xl font-semibold leading-none text-[#1c1710] active:bg-[#d98c1a]"
+                              className="h-11 w-11 rounded-full bg-[#ef9f27] text-2xl font-semibold leading-none text-[#2b1d0e] active:bg-[#d98c1a]"
                             >
                               +
                             </button>
@@ -1682,7 +1682,7 @@ export default function KotStaffApp({ code }: { code: string }) {
             )}
 
             {/* sticky bottom bar */}
-            <div className="fixed inset-x-0 bottom-0 z-20 bg-[#1c1710] px-3 pb-[calc(env(safe-area-inset-bottom)+10px)] pt-2.5 text-white shadow-[0_-4px_14px_rgba(0,0,0,0.25)]">
+            <div className="fixed inset-x-0 bottom-0 z-20 bg-[#5f1c24] px-3 pb-[calc(env(safe-area-inset-bottom)+10px)] pt-2.5 text-white shadow-[0_-4px_14px_rgba(0,0,0,0.25)]">
               <div className="mx-auto flex max-w-xl items-center gap-3">
                 <div className="min-w-0 flex-1">
                   <div className="text-[12.5px] text-white/70">
@@ -1697,7 +1697,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     setNoteFor("");
                     go("review");
                   }}
-                  className="rounded-xl bg-[#ef9f27] px-7 py-3 text-[17px] font-semibold text-[#1c1710] active:bg-[#d98c1a] disabled:opacity-40"
+                  className="rounded-xl bg-[#ef9f27] px-7 py-3 text-[17px] font-semibold text-[#2b1d0e] active:bg-[#d98c1a] disabled:opacity-40"
                 >
                   Review
                 </button>
@@ -2127,7 +2127,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                         setSftKot("");
                         setNotice("");
                       }}
-                      className={`rounded-lg py-2.5 text-[15px] font-semibold ${sftMode === m ? "bg-white text-[#1c1710] shadow-sm" : "text-[#5f5544]"}`}
+                      className={`rounded-lg py-2.5 text-[15px] font-semibold ${sftMode === m ? "bg-white text-[#2b1d0e] shadow-sm" : "text-[#5f5544]"}`}
                     >
                       {m === "table" ? "Whole table" : "One KOT"}
                     </button>
@@ -2751,13 +2751,13 @@ export default function KotStaffApp({ code }: { code: string }) {
                 onClick={() => pickSnd(!snd)}
                 aria-pressed={snd}
                 className={`shrink-0 rounded-full px-3.5 py-2 text-[13px] font-semibold ring-1 ${
-                  snd ? "bg-[#1c1710] text-white ring-[#1c1710]" : "bg-white text-[#6b604d] ring-[#d9cdb8]"
+                  snd ? "bg-[#5f1c24] text-white ring-[#5f1c24]" : "bg-white text-[#6b604d] ring-[#d9cdb8]"
                 }`}
               >
                 {snd ? "Tone on" : "Tone off"}
               </button>
             </div>
-            <div role="tablist" aria-label="Which orders" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#e9e1d1] p-1">
+            <div role="tablist" aria-label="Which orders" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#d3d8e1] p-1">
               {[false, true].map((all) => (
                 <button
                   key={all ? "all" : "mine"}
@@ -2765,7 +2765,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                   role="tab"
                   aria-selected={stAll === all}
                   onClick={() => setStAll(all)}
-                  className={`rounded-lg py-2.5 text-[15px] font-semibold ${stAll === all ? "bg-white text-[#1c1710] shadow-sm" : "text-[#6b604d]"}`}
+                  className={`rounded-lg py-2.5 text-[15px] font-semibold ${stAll === all ? "bg-white text-[#2b1d0e] shadow-sm" : "text-[#6b604d]"}`}
                 >
                   {all ? `All orders (${pendNow.length})` : `My orders (${myPend.length})`}
                 </button>
@@ -2787,7 +2787,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               <ul className="mt-3 space-y-3">
                 {stList.map((x) => {
                   const head =
-                    x.band >= 3 ? "bg-red-800 text-white" : x.band === 2 ? "bg-red-600 text-white" : x.band === 1 ? "bg-[#ef9f27] text-[#1c1710]" : "bg-emerald-600 text-white";
+                    x.band >= 3 ? "bg-red-800 text-white" : x.band === 2 ? "bg-red-600 text-white" : x.band === 1 ? "bg-[#ef9f27] text-[#2b1d0e]" : "bg-emerald-600 text-white";
                   const olt = menu.outlets.length > 1 ? menu.outlets.find((o) => o.c === x.o)?.n : "";
                   return (
                     <li key={x.key} className={`overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ${x.band >= 2 ? "ring-red-300" : "ring-black/5"}`}>
@@ -2873,7 +2873,7 @@ export default function KotStaffApp({ code }: { code: string }) {
                     </div>
                     {r.st === "fail" && r.msg && <p className="mt-1.5 break-words text-[13px] text-red-700">{r.msg}</p>}
                     {(r.st === "lost" || r.st === "neterr") && r.body && (
-                      <button type="button" onClick={() => void post(r.body!)} className="mt-2 rounded-lg bg-[#ef9f27] px-4 py-2 text-[14px] font-semibold text-[#1c1710] active:bg-[#d98c1a]">
+                      <button type="button" onClick={() => void post(r.body!)} className="mt-2 rounded-lg bg-[#ef9f27] px-4 py-2 text-[14px] font-semibold text-[#2b1d0e] active:bg-[#d98c1a]">
                         Send again
                       </button>
                     )}

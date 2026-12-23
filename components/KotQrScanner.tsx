@@ -177,7 +177,7 @@ export default function KotQrScanner({ onText, onClose }: { onText: (text: strin
         <div aria-hidden className="pointer-events-none absolute inset-[10%] rounded-2xl border-[3px] border-white/85" style={{ boxShadow: "0 0 0 2000px rgba(0,0,0,0.25)" }} />
       </div>
 
-      <button type="button" onClick={() => fileRef.current?.click()} className="w-full max-w-md rounded-xl bg-[#ef9f27] px-4 py-3.5 text-base font-semibold text-[#1c1710] active:bg-[#d98c1a]">
+      <button type="button" onClick={() => fileRef.current?.click()} className="w-full max-w-md rounded-xl bg-[#ef9f27] px-4 py-3.5 text-base font-semibold text-[#2b1d0e] active:bg-[#d98c1a]">
         Take a photo instead
       </button>
       <input ref={fileRef} type="file" accept="image/*" capture="environment" onChange={(e) => void onPhoto(e)} className="hidden" />

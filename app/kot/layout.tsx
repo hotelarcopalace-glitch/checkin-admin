@@ -7,13 +7,13 @@ export const metadata: Metadata = {
   title: "Staff KOT",
   description: "Send a room or table order to the hotel's kitchen",
   manifest: "/kot/manifest.webmanifest",
-  appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "Staff KOT" },
+  appleWebApp: { capable: true, statusBarStyle: "default", title: "Staff KOT" },
   icons: { icon: "/kot-192.png", apple: "/kot-apple-180.png" },
   robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#1c1710",
+  themeColor: "#ef9f27",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",

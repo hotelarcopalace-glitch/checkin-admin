@@ -74,7 +74,7 @@ export function KotInstallHint() {
           void evt.prompt();
           setEvt(null);
         }}
-        className="mt-5 block w-full rounded-xl bg-[#1c1710] px-4 py-3 text-center text-[15px] font-semibold text-white active:opacity-90"
+        className="mt-5 block w-full rounded-xl bg-[#5f1c24] px-4 py-3 text-center text-[15px] font-semibold text-white active:opacity-90"
       >
         Install Staff KOT as an app on this phone
       </button>
@@ -112,11 +112,13 @@ export default function KotAppStart({ code = "" }: { code?: string }) {
   }, []);
 
   return (
-    <main className="flex min-h-dvh flex-col justify-center bg-[#f6f2ea] p-5 text-[#241d12]">
+    <main className="flex min-h-dvh flex-col justify-center bg-[#e4e7ed] p-5 text-[#241d12]">
       <section className="mx-auto w-full max-w-md rounded-2xl bg-white p-6 text-center shadow-sm ring-1 ring-black/5">
-        <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#b07410]">CHECKIN</p>
-        <h1 className="mt-1 text-2xl font-semibold">Staff KOT</h1>
-        <p className="mt-3 text-[15px] leading-relaxed text-[#5f5544]">
+        <div className="-mx-6 -mt-6 mb-5 rounded-t-2xl bg-[#ef9f27] px-6 py-5 text-[#2b1d0e]">
+          <p className="text-[11px] font-semibold uppercase tracking-[0.16em] text-[#5f1c24]">CHECKIN</p>
+          <h1 className="mt-1 text-2xl font-semibold">Staff KOT</h1>
+        </div>
+        <p className="text-[15px] leading-relaxed text-[#5f5544]">
           {code
             ? "This phone has no valid key for this hotel. Scan the staff QR shown on the hotel computer."
             : "Room and table orders from your phone to the kitchen. To start, scan the staff QR shown on the hotel computer."}
@@ -129,7 +131,7 @@ export default function KotAppStart({ code = "" }: { code?: string }) {
             setErr("");
             setScan(true);
           }}
-          className="mt-5 block w-full rounded-xl bg-[#ef9f27] px-4 py-3.5 text-center text-[17px] font-semibold text-[#1c1710] shadow-sm active:bg-[#d98c1a]"
+          className="mt-5 block w-full rounded-xl bg-[#ef9f27] px-4 py-3.5 text-center text-[17px] font-semibold text-[#2b1d0e] shadow-sm active:bg-[#d98c1a]"
         >
           Scan the staff QR
         </button>
@@ -187,6 +189,6 @@ export function KotAppHome() {
     }
     setReady(true);
   }, []);
-  if (!ready) return <main className="min-h-dvh bg-[#f6f2ea]" />;
+  if (!ready) return <main className="min-h-dvh bg-[#e4e7ed]" />;
   return <KotAppStart />;
 }
