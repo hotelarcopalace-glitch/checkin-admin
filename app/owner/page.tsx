@@ -1006,43 +1006,57 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
 
 /* ---- Room sales: Reports > Accounts > Front Office > Daily Sales, one card per room. ---- */
 
-const SALE_HEAD = { occ: "bg-[#2443c2] text-white", out: "bg-[#c85a11] text-white" };
-const SALE_BOX = { occ: "bg-[#e6ebff] text-[#1a37b0]", out: "bg-[#fdeede] text-[#9c4508]" };
+/** The two kinds of room on the day: the mark on the dark header, the mark on the page, and the room badge. */
+const SALE_KIND = {
+  occ: { dark: "#5b7dff", light: "#2443c2", badge: "bg-[#e6ebff] text-[#1a37b0]" },
+  out: { dark: "#f0914a", light: "#c85a11", badge: "bg-[#fdeede] text-[#9c4508]" },
+};
 
 /** One room of the Daily Sales report: the guest and what was charged to the room on that day. */
 function SaleCard({ r }: { r: SaleRow }) {
   const k = r.out ? "out" : "occ";
+  const parts: { label: string; amount: number; always?: boolean }[] = [
+    { label: "Room", amount: r.roomAmt, always: !r.out },
+    { label: "Plan", amount: r.planAmt },
+    { label: "F & B", amount: r.fb },
+    { label: "Laundry", amount: r.laundry },
+    { label: "Tel.", amount: r.phone },
+    { label: "Misc.", amount: r.misc },
+    { label: "Paid out", amount: r.paidOut },
+    { label: "Taxes", amount: r.taxes },
+    { label: "Round off", amount: r.round },
+  ].filter((x) => x.always || Math.abs(x.amount) >= 0.005);
+  const foot = [r.regd ? `Regd. ${r.regd}` : "", r.plan, r.pax ? `Pax ${r.pax}` : ""].filter(Boolean).join(" · ");
   return (
-    <div className="flex flex-col overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/10">
-      <div className={`flex items-baseline justify-between gap-2 px-3 py-2 ${SALE_HEAD[k]}`}>
-        <span className="text-[21px] font-semibold leading-none tabular-nums">{r.room || "—"}</span>
-        <span className="truncate text-[10.5px] font-semibold uppercase tracking-wide opacity-90">{r.out ? "Check out" : "Occupied"}</span>
-      </div>
-      <div className="flex flex-1 flex-col px-3 pb-2.5 pt-2">
-        <div className="line-clamp-2 break-words text-[13px] font-semibold leading-snug text-[#241d12]">{r.name || "—"}</div>
-        {r.ref && <div className={`mt-0.5 truncate text-[11.5px] ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>}
-        <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">
-          {r.plan ? `${r.plan} · ` : ""}Pax {r.pax || "—"}
+    <div className="overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/[0.07]">
+      <div className="flex items-start gap-3 px-3.5 pt-3">
+        <div className={`grid h-11 min-w-12 shrink-0 place-items-center rounded-xl px-1.5 text-[15px] font-semibold tabular-nums ${SALE_KIND[k].badge}`}>{r.room || "—"}</div>
+        <div className="min-w-0 flex-1">
+          <div className="break-words text-[14.5px] font-semibold leading-snug">{r.name || "—"}</div>
+          {r.ref ? <div className={`mt-0.5 break-words text-[12px] leading-snug ${r.ref === "Direct" ? "text-[#8a7f6b]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div> : null}
         </div>
-        {r.out && r.inv && <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">Inv. {r.inv}</div>}
-        <div className="mt-1.5 space-y-0.5 border-t border-black/10 pt-1.5">
-          <CardLine label="Room" amount={r.roomAmt} color="#2f5fd0" always={!r.out} />
-          <CardLine label="Plan" amount={r.planAmt} color="#7a5cc0" />
-          <CardLine label="F & B" amount={r.fb} color="#c97712" />
-          <CardLine label="Laundry" amount={r.laundry} color="#0e8f87" />
-          <CardLine label="Tel." amount={r.phone} color="#8a55c9" />
-          <CardLine label="Misc." amount={r.misc} color="#c0528a" />
-          <CardLine label="Paid out" amount={r.paidOut} color="#7a6f5c" />
-          <CardLine label="Taxes" amount={r.taxes} color="#5b6b7d" />
-          <CardLine label="Round off" amount={r.round} color="#7a6f5c" />
-        </div>
-        <div className="mt-auto pt-1.5">
-          <div className={`flex items-baseline justify-between gap-2 rounded-lg px-2 py-1.5 ${SALE_BOX[k]}`}>
-            <span className="text-[10.5px] font-semibold uppercase tracking-wide">Sale</span>
-            <span className="text-[13.5px] font-semibold tabular-nums">{money(r.total)}</span>
-          </div>
+        <div className="shrink-0 text-right">
+          <div className="text-[15px] font-semibold leading-snug tabular-nums">{money(r.total)}</div>
+          <div className="mt-0.5 text-[10.5px] text-[#8a7f6b]">sale</div>
         </div>
       </div>
+      {parts.length > 0 && (
+        <div className="mx-3.5 mt-2.5 flex flex-wrap gap-x-4 gap-y-1.5 border-t border-black/[0.07] py-2.5">
+          {parts.map((x) => (
+            <OccMeta key={x.label} label={x.label} value={money(x.amount)} />
+          ))}
+        </div>
+      )}
+      {(foot || (r.out && r.inv)) && (
+        <div className="flex items-baseline justify-between gap-3 bg-[#faf6ee] px-3.5 py-2 text-[12px] text-[#6e6350]">
+          <span className="min-w-0 truncate">{foot}</span>
+          {r.out && r.inv ? (
+            <span className="shrink-0">
+              Inv. <span className="font-semibold tabular-nums text-[#241d12]">{r.inv}</span>
+            </span>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }
@@ -1065,6 +1079,10 @@ function SaleSheet({ rows, date, running, hotel, onClose }: { rows: SaleRow[] | 
     { key: "occ" as const, title: "Occupied rooms", list: occ },
     { key: "out" as const, title: "Check-out rooms", list: out },
   ];
+  const all = sum(occ) + sum(out);
+  // the three figures stay whole on a narrow phone: longer amounts are set smaller
+  const longest = money(all, 0).length + 1;
+  const figure = { fontSize: longest >= 12 ? "clamp(11.5px,3.7vw,14px)" : longest >= 10 ? "clamp(13px,4.1vw,15.5px)" : "clamp(14px,4.5vw,17px)" };
   return (
     <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
       <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
@@ -1083,18 +1101,27 @@ function SaleSheet({ rows, date, running, hotel, onClose }: { rows: SaleRow[] | 
           </div>
         </div>
         {rows && (
-          <>
-            <div className="mx-auto mt-3 flex max-w-xl flex-wrap gap-1.5">
-              {groups.map((g) => (
-                <span key={g.key} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${SALE_HEAD[g.key]}`}>
-                  {g.key === "occ" ? "Occupied" : "Check out"} {g.list.length} · ₹{money(sum(g.list), 0)}
-                </span>
-              ))}
+          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white/[0.06] py-3 text-center ring-1 ring-white/10">
+            {groups.map((g, i) => (
+              <div key={g.key} className={`min-w-0 px-1 ${i ? "border-l border-white/10" : ""}`}>
+                <div className="whitespace-nowrap font-semibold leading-none tabular-nums" style={figure}>
+                  ₹{money(sum(g.list), 0)}
+                </div>
+                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-white/65">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: SALE_KIND[g.key].dark }} aria-hidden />
+                  <span className="truncate">
+                    {g.key === "occ" ? "Occupied" : "Check out"} · {g.list.length}
+                  </span>
+                </div>
+              </div>
+            ))}
+            <div className="min-w-0 border-l border-white/10 px-1">
+              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#f3c063]" style={figure}>
+                ₹{money(all, 0)}
+              </div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">Total · with taxes</div>
             </div>
-            <div className="mx-auto mt-2 max-w-xl text-[12px] text-white/70">
-              Total sale of the day, with taxes: <span className="font-semibold tabular-nums text-white">₹{money(sum(occ) + sum(out), 0)}</span>
-            </div>
-          </>
+          </div>
         )}
       </div>
 
@@ -1116,14 +1143,17 @@ function SaleSheet({ rows, date, running, hotel, onClose }: { rows: SaleRow[] | 
             groups.map(
               (g) =>
                 g.list.length > 0 && (
-                  <section key={g.key} className="mt-4">
-                    <div className="mb-2 flex items-baseline justify-between">
-                      <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-[#6e6350]">{g.title}</h3>
-                      <span className="text-[11.5px] tabular-nums text-[#8a7f6b]">
+                  <section key={g.key}>
+                    <div className="mb-2 mt-5 flex items-baseline justify-between gap-3 px-1">
+                      <h3 className="flex items-center gap-2 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5c5242]">
+                        <span className="h-2 w-2 shrink-0 rounded-full" style={{ background: SALE_KIND[g.key].light }} aria-hidden />
+                        {g.title}
+                      </h3>
+                      <span className="shrink-0 text-[11.5px] tabular-nums text-[#8a7f6b]">
                         {g.list.length} {g.list.length === 1 ? "room" : "rooms"} · ₹{money(sum(g.list))}
                       </span>
                     </div>
-                    <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    <div className="grid gap-2.5 sm:grid-cols-2">
                       {g.list.map((r, i) => (
                         <SaleCard key={`${r.room}-${r.regd}-${r.inv}-${i}`} r={r} />
                       ))}
