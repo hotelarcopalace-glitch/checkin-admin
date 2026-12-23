@@ -82,6 +82,15 @@ const nextConfig: NextConfig = {
           { key: "Referrer-Policy", value: "no-referrer" },
         ],
       },
+      // A restaurant table's page (/t/<code + token>, the QR printed for the table): the same rules.
+      {
+        source: "/t/:path*",
+        headers: [
+          { key: "Cache-Control", value: "no-store" },
+          { key: "X-Robots-Tag", value: "noindex, nofollow" },
+          { key: "Referrer-Policy", value: "no-referrer" },
+        ],
+      },
       // UPI payment request page: the request is in the "#" part of the link (never sent to us).
       // Keep it out of search engines and do not hand the address to other sites.
       // Owner phone app: the hotel's key may arrive in the "#" part of the link (never sent to us).

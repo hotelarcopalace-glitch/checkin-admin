@@ -10,12 +10,17 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
  * The token is one stay in one room: the relay (lib/kot-relay.ts, "guest side") answers with that room's number,
  * the hotel's name and the menu, and takes orders for that room only. It stops working at checkout.
  *
+ * The same page serves a restaurant table (kind "table"): https://checkin.co.in/t/<CODE><TOKEN>, the QR the hotel
+ * prints for each table. There is no home screen then: the outlet's menu opens at once, and what the guest sends is
+ * a request that a waiter confirms on the Staff KOT app before it becomes the table's KOT ("a table's guest" in the relay).
+ *
  * What the phone keeps (localStorage, per link): the orders sent from this phone in the last 24 hours (item
  * names, quantities, KOT number). No name and no mobile number is asked or kept here.
  */
 
 const VIEW_EVERY_MS = 20_000;
 const STATUS_EVERY_MS = 2_000;
+const ASK_EVERY_MS = 4_000; // a table's request waits for a person: asked less often
 const MAX_ROWS = 200; // item rows drawn at one time
 const MAX_LINES = 20; // items in one order (the relay's limit)
 const MAX_QTY = 20;
@@ -26,8 +31,11 @@ type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
 type Menu = { outlets: Named[]; groups: Named[]; items: Item[] };
 type Line = { n: string; q: number; r: number };
-/** st: send = not yet at the server, wait = at the server, done = saved by the hotel as KOT `kot`, fail = not taken */
-type Mine = { cid: string; id: string; at: number; o: string; lines: Line[]; note: string; st: "send" | "wait" | "done" | "fail"; kot: string; warn: boolean };
+/**
+ * st: send = not yet at the server, wait = at the server, done = saved by the hotel as KOT `kot`, fail = not taken.
+ * A table's request also: ask = waiting for a waiter, no = the waiter declined it, old = nobody answered in time.
+ */
+type Mine = { cid: string; id: string; at: number; o: string; lines: Line[]; note: string; st: "send" | "wait" | "done" | "fail" | "ask" | "no" | "old"; kot: string; warn: boolean };
 type Gate = "load" | "ok" | "off" | "wait" | "net";
 
 const str = (v: unknown) => (typeof v === "string" ? v : typeof v === "number" ? String(v) : "").trim();
@@ -82,7 +90,7 @@ function loadMine(key: string): Mine[] {
 
 /* ------------------------------------------------------------------ pieces */
 
-function Shell({ hotel, room, back, title, children }: { hotel: string; room: string; back?: () => void; title?: string; children: React.ReactNode }) {
+function Shell({ hotel, room, tag, back, title, children }: { hotel: string; room: string; tag?: string; back?: () => void; title?: string; children: React.ReactNode }) {
   return (
     <div className="mx-auto flex min-h-dvh max-w-xl flex-col bg-[#e4e7ed] text-[#241d12]">
       <header className="sticky top-0 z-20 bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+0.75rem)] text-[#2b1d0e] shadow-sm">
@@ -98,7 +106,7 @@ function Shell({ hotel, room, back, title, children }: { hotel: string; room: st
           </div>
           {room && (
             <div className="shrink-0 rounded-xl bg-[#5f1c24] px-3 py-1.5 text-center text-[#ffd98a]">
-              <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-90">Room</p>
+              <p className="text-[9px] font-semibold uppercase tracking-[0.1em] opacity-90">{tag ?? "Room"}</p>
               <p className="text-[17px] font-bold leading-none tabular-nums">{room}</p>
             </div>
           )}
@@ -130,14 +138,17 @@ function Stepper({ q, onMinus, onPlus, name }: { q: number; onMinus: () => void;
 
 /* ------------------------------------------------------------------ the page */
 
-export default function GuestRoomApp({ code, token }: { code: string; token: string }) {
+export default function GuestRoomApp({ code, token, kind = "room" }: { code: string; token: string; kind?: "room" | "table" }) {
+  const tbl = kind === "table"; // a restaurant table's QR: the order waits for a waiter
+  const tag = tbl ? "Table" : "Room";
+  const who = tbl ? "the waiter" : "the reception";
   const [gate, setGate] = useState<Gate>("load");
   const [gateMsg, setGateMsg] = useState("");
   const [hotel, setHotel] = useState("");
   const [room, setRoom] = useState("");
   const [online, setOnline] = useState(true);
   const [menu, setMenu] = useState<Menu | null>(null);
-  const [view, setView] = useState<"home" | "menu" | "cart" | "orders">("home");
+  const [view, setView] = useState<"home" | "menu" | "cart" | "orders">(tbl ? "menu" : "home");
   const [outlet, setOutlet] = useState("");
   const [group, setGroup] = useState("");
   const [q, setQ] = useState("");
@@ -149,11 +160,11 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
   const [mine, setMine] = useState<Mine[]>([]);
   const [just, setJust] = useState(""); // cid of the order just placed (the orders screen opens on it)
   const hashRef = useRef("");
-  const mineKey = `ckroom:${code}${token}`;
+  const mineKey = `ck${kind}:${code}${token}`;
 
   const api = useCallback(
     async (path: string, init?: RequestInit) => {
-      const res = await fetch(`/api/room/${code}${path}`, {
+      const res = await fetch(`/api/${kind}/${code}${path}`, {
         ...init,
         cache: "no-store",
         headers: { ...(init?.headers ?? {}), "X-Guest-Token": token },
@@ -166,7 +177,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
       }
       return { status: res.status, body };
     },
-    [code, token]
+    [code, token, kind]
   );
 
   /* ---- the room, the hotel and its menu */
@@ -179,7 +190,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
       const { status, body } = await api(`/menu?h=${hashRef.current}`);
       if (status === 200 && body.ok === true) {
         setHotel(str(body.hotel));
-        setRoom(str(body.room));
+        setRoom(str(tbl ? body.table : body.room));
         setOnline(body.online === true);
         const h = str(body.hash);
         if (body.menu !== undefined) {
@@ -204,7 +215,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
     } catch {
       setGate((g) => (g === "ok" ? g : "net"));
     }
-  }, [api, code, token]);
+  }, [api, code, token, tbl]);
 
   useEffect(() => {
     setMine(loadMine(mineKey));
@@ -238,7 +249,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
   );
 
   /* ---- what became of the orders that are with the server */
-  const waiting = useMemo(() => mine.filter((m) => m.st === "wait" && m.id).map((m) => m.id).join(","), [mine]);
+  const waiting = useMemo(() => mine.filter((m) => (m.st === "wait" || m.st === "ask") && m.id).map((m) => m.id).slice(0, 10).join(","), [mine]);
   useEffect(() => {
     if (!waiting) return;
     let stop = false;
@@ -250,9 +261,12 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
         for (const o of body.orders as Record<string, unknown>[]) got.set(str(o.id), { st: str(o.st), kot: str(o.kot), warn: o.warn === true });
         saveMine((a) =>
           a.map((m) => {
-            const g = m.st === "wait" ? got.get(m.id) : undefined;
-            if (!g || g.st === "wait") return m;
+            const g = m.st === "wait" || m.st === "ask" ? got.get(m.id) : undefined;
+            if (!g || g.st === m.st) return m;
+            if (g.st === "ask") return m; // never back from "accepted" to "waiting"
+            if (g.st === "wait") return { ...m, st: "wait" }; // a waiter accepted it: it is on its way to the hotel computer
             if (g.st === "done") return { ...m, st: "done", kot: g.kot, warn: g.warn };
+            if (g.st === "no" || g.st === "old") return { ...m, st: g.st };
             return { ...m, st: "fail" }; // "fail", or "lost" (the server was restarted before the hotel took it)
           })
         );
@@ -261,12 +275,12 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
       }
     };
     look();
-    const t = setInterval(look, STATUS_EVERY_MS);
+    const t = setInterval(look, tbl ? ASK_EVERY_MS : STATUS_EVERY_MS);
     return () => {
       stop = true;
       clearInterval(t);
     };
-  }, [waiting, api, saveMine]);
+  }, [waiting, api, saveMine, tbl]);
 
   /* ---- the menu of the chosen outlet */
   const curOutlet = menu ? (menu.outlets.some((o) => o.c === outlet) ? outlet : menu.outlets[0].c) : "";
@@ -322,7 +336,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
         body: JSON.stringify({ cid, outlet: curOutlet, items: lines.map((l) => ({ c: l.item.c, q: l.q })), note: note.trim() }),
       });
       if (status === 200 && body.ok === true && str(body.id)) {
-        saveMine((a) => [{ ...rec, id: str(body.id), st: "wait" }, ...a]);
+        saveMine((a) => [{ ...rec, id: str(body.id), st: tbl ? "ask" : "wait" }, ...a]);
         setCart((c) => {
           const next = { ...c };
           for (const l of lines) delete next[l.item.o + "\n" + l.item.c];
@@ -335,7 +349,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
       } else if (status === 403) {
         setGate("off");
       } else {
-        setErr(str(body.error) || "The order could not be sent. Please try again or call the reception.");
+        setErr(str(body.error) || `The order could not be sent. Please try again or call ${who}.`);
         setAsk(false);
         if (status === 422 || status === 503) refresh();
       }
@@ -357,11 +371,13 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
           ) : (
             <div className="w-full max-w-sm overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/10">
               <div className="bg-[#5f1c24] px-5 py-3 text-[15px] font-semibold text-[#ffd98a]">
-                {gate === "off" ? "This link is not active" : gate === "wait" ? "Please try again in a minute" : "No connection"}
+                {gate === "off" ? (tbl ? "This QR code is not active" : "This link is not active") : gate === "wait" ? "Please try again in a minute" : "No connection"}
               </div>
               <p className="px-5 py-4 text-[14px] leading-relaxed text-[#3d3527]">
                 {gate === "off"
-                  ? "The link works while you are staying in the room. If you are still in the hotel, please ask the reception for a new link."
+                  ? tbl
+                    ? "Orders from this table's QR code are not being taken now. Please call the waiter."
+                    : "The link works while you are staying in the room. If you are still in the hotel, please ask the reception for a new link."
                   : gate === "wait"
                     ? gateMsg || "The hotel's menu is not available right now."
                     : "The page could not reach the server. Check the internet on your phone."}
@@ -380,11 +396,12 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
     );
   }
 
-  const active = mine.filter((m) => m.st === "send" || m.st === "wait").length;
+  const active = mine.filter((m) => m.st === "send" || m.st === "wait" || m.st === "ask").length;
+  const first: "home" | "menu" = tbl ? "menu" : "home";
 
-  if (view === "home") {
+  if (view === "home" && !tbl) {
     return (
-      <Shell hotel={hotel} room={room}>
+      <Shell hotel={hotel} room={room} tag={tag}>
         <main className="flex-1 px-4 pb-10 pt-5">
           <p className="px-1 text-[15px] font-semibold">Welcome. What would you like?</p>
           <div className="mt-3 grid gap-3">
@@ -439,7 +456,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
 
   if (view === "orders") {
     return (
-      <Shell hotel={hotel} room={room} back={() => setView("home")} title="My orders">
+      <Shell hotel={hotel} room={room} tag={tag} back={() => setView(first)} title="My orders">
         <main className="flex-1 px-4 pb-10 pt-4">
           {mine.length === 0 && <p className="mt-10 text-center text-[14px] text-[#5b6472]">No order from this phone yet.</p>}
           <ul className="grid gap-3">
@@ -449,10 +466,20 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
                 <li key={m.cid} className={`overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ${m.cid === just ? "ring-2 ring-[#ef9f27]" : "ring-black/10"}`}>
                   <div
                     className={`flex items-baseline justify-between gap-2 px-4 py-2 text-[13px] font-semibold ${
-                      m.st === "done" ? "bg-[#178a36] text-white" : m.st === "fail" ? "bg-[#c1272d] text-white" : "bg-[#ef9f27] text-[#2b1d0e]"
+                      m.st === "done" ? "bg-[#178a36] text-white" : m.st === "fail" || m.st === "no" || m.st === "old" ? "bg-[#c1272d] text-white" : "bg-[#ef9f27] text-[#2b1d0e]"
                     }`}
                   >
-                    <span>{m.st === "done" ? "Order received" : m.st === "fail" ? "Order NOT received" : "Sending to the hotel ..."}</span>
+                    <span>
+                      {m.st === "done"
+                        ? tbl ? "Order confirmed" : "Order received"
+                        : m.st === "fail"
+                          ? "Order NOT received"
+                          : m.st === "no" || m.st === "old"
+                            ? "Order NOT taken"
+                            : m.st === "ask"
+                              ? "Waiting for the waiter ..."
+                              : tbl ? "Confirmed - going to the kitchen ..." : "Sending to the hotel ..."}
+                    </span>
                     <span className="tabular-nums opacity-90">{timeOf(m.at)}</span>
                   </div>
                   <div className="px-4 py-3">
@@ -474,13 +501,18 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
                     {m.st === "done" && (
                       <p className="mt-2 text-[12.5px] leading-snug text-[#1f6d33]">
                         {m.warn
-                          ? "The hotel has your order. To be sure the kitchen has seen it, please also call the reception."
-                          : "The kitchen has your order. It will be brought to your room."}
+                          ? `The hotel has your order. To be sure the kitchen has seen it, please also tell ${who}.`
+                          : tbl ? "The waiter has confirmed your order. It will be served at your table." : "The kitchen has your order. It will be brought to your room."}
                       </p>
                     )}
-                    {m.st === "fail" && (
-                      <p className="mt-2 text-[12.5px] leading-snug text-[#a11d22]">The hotel could not take this order. Please order again or call the reception.</p>
+                    {m.st === "ask" && (
+                      <p className="mt-2 text-[12.5px] leading-snug text-[#7a4300]">A waiter will check your order and confirm it. Please keep this page open.</p>
                     )}
+                    {m.st === "fail" && (
+                      <p className="mt-2 text-[12.5px] leading-snug text-[#a11d22]">The hotel could not take this order. Please order again or call {who}.</p>
+                    )}
+                    {m.st === "no" && <p className="mt-2 text-[12.5px] leading-snug text-[#a11d22]">The waiter could not take this order. Please call the waiter.</p>}
+                    {m.st === "old" && <p className="mt-2 text-[12.5px] leading-snug text-[#a11d22]">No one confirmed this order in time. Please call the waiter.</p>}
                   </div>
                 </li>
               );
@@ -497,9 +529,9 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
 
   if (!menu) {
     return (
-      <Shell hotel={hotel} room={room} back={() => setView("home")} title="Food & Beverages">
+      <Shell hotel={hotel} room={room} tag={tag} back={tbl ? undefined : () => setView("home")} title={tbl ? "Menu" : "Food & Beverages"}>
         <main className="flex-1 px-4 pt-6">
-          <Notice tone="warn">The menu is not on the phone at this hotel right now. Please call the reception to order.</Notice>
+          <Notice tone="warn">The menu is not on the phone at this hotel right now. Please call {who} to order.</Notice>
         </main>
       </Shell>
     );
@@ -507,11 +539,11 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
 
   if (view === "cart") {
     return (
-      <Shell hotel={hotel} room={room} back={() => { setAsk(false); setView("menu"); }} title="Your order">
+      <Shell hotel={hotel} room={room} tag={tag} back={() => { setAsk(false); setView("menu"); }} title="Your order">
         <main className="flex-1 px-4 pb-44 pt-4">
           {!online && (
             <div className="mb-3">
-              <Notice tone="warn">The hotel is not taking orders from the phone right now. Please call the reception.</Notice>
+              <Notice tone="warn">The hotel is not taking orders from the phone right now. Please call {who}.</Notice>
             </div>
           )}
           {lines.length === 0 ? (
@@ -562,7 +594,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
             </div>
             {ask ? (
               <div className="mt-2.5">
-                <p className="text-[13.5px] font-semibold">Send this order to the kitchen for Room {room}?</p>
+                <p className="text-[13.5px] font-semibold">{tbl ? `Send this order for Table ${room}? A waiter will confirm it.` : `Send this order to the kitchen for Room ${room}?`}</p>
                 <div className="mt-2 grid grid-cols-2 gap-2.5">
                   <button type="button" disabled={busy} onClick={() => setAsk(false)} className="rounded-xl bg-[#d3d8e1] py-3 text-[15px] font-semibold active:bg-[#c3c9d4] disabled:opacity-50">
                     Not yet
@@ -593,7 +625,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
 
   /* ---- the menu */
   return (
-    <Shell hotel={hotel} room={room} back={() => setView("home")} title="Food & Beverages">
+    <Shell hotel={hotel} room={room} tag={tag} back={tbl ? undefined : () => setView("home")} title={tbl ? nice(menu.outlets.find((o) => o.c === curOutlet)?.n ?? "") || "Menu" : "Food & Beverages"}>
       <div className="sticky top-[calc(env(safe-area-inset-top)+3.75rem)] z-10 bg-[#e4e7ed] px-4 pb-2 pt-3">
         {menu.outlets.length > 1 && (
           <div className="mb-2.5 flex gap-1 rounded-xl bg-[#d3d8e1] p-1">
@@ -612,6 +644,19 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
               </button>
             ))}
           </div>
+        )}
+        {tbl && mine.length > 0 && (
+          <button
+            type="button"
+            onClick={() => {
+              setJust("");
+              setView("orders");
+            }}
+            className="mb-2.5 flex w-full items-center justify-between rounded-xl bg-[#5f1c24] px-3.5 py-2.5 text-left text-[#ffd98a] shadow-sm active:bg-[#4d151c]"
+          >
+            <span className="text-[14px] font-semibold">My orders</span>
+            <span className="text-[12.5px]">{active > 0 ? `${active} waiting` : `${mine.length} sent`} &#8250;</span>
+          </button>
         )}
         <input
           value={q}
@@ -639,7 +684,7 @@ export default function GuestRoomApp({ code, token }: { code: string; token: str
       <main className={`flex-1 px-4 pt-1 ${count > 0 ? "pb-28" : "pb-10"}`}>
         {!online && (
           <div className="mb-3">
-            <Notice tone="warn">The hotel is not taking orders from the phone right now. You can see the menu; to order, please call the reception.</Notice>
+            <Notice tone="warn">The hotel is not taking orders from the phone right now. You can see the menu; to order, please call {who}.</Notice>
           </div>
         )}
         {err && (

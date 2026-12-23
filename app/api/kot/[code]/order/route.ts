@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
-import { KOT_MAX_ORDER_BODY, kotCleanOrder, kotPutOrder } from "@/lib/kot-relay";
+import { KOT_MAX_ORDER_BODY, kotCleanOrder, kotPutOrder, kotPutOrderForReq } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -26,6 +26,7 @@ export const dynamic = "force-dynamic";
  *   a table shift: { cid, outlet, table:"<running table>", shift:true, to:"<free table>", by } (outlet flag F)
  *   one KOT of a table to another (free or running) table: the same with "kot":"<KOT no. from state.kots>" (outlet flag K)
  *                                                                     -> {"ok":true,"id":"..."}
+ * a table's KOT may answer a guest's request from the table's QR: "req":"<id from GET /requests>" (the first phone gets it)
  * The same cid again answers with the same id and makes no second order.
  */
 
@@ -36,7 +37,9 @@ export async function POST(req: Request, ctx: KotCtx) {
   if (body instanceof NextResponse) return body;
   const order = kotCleanOrder(body.value);
   if (typeof order === "string") return kotError(422, order);
-  const r = kotPutOrder(code, order);
+  const reqId = (body.value as { req?: unknown }).req;
+  if (reqId !== undefined && (typeof reqId !== "string" || !/^[0-9a-f]{16}$/.test(reqId))) return kotError(422, "Bad order");
+  const r = typeof reqId === "string" ? kotPutOrderForReq(code, order, reqId) : kotPutOrder(code, order);
   if ("error" in r) return kotError(r.status, r.error);
   return kotJson({ ok: true, id: r.id });
 }

@@ -26,6 +26,7 @@ const RECENT_MAX = 30;
 const RECENT_MS = 12 * 60 * 60 * 1000;
 const STATE_EVERY_MS = 20_000;
 const STATUS_EVERY_MS = 2_000;
+const REQ_EVERY_MS = 5_000; // guests' orders from a table's QR, waiting for a waiter
 const TICK_MS = 10_000; // how often "how long has it been waiting" is counted again
 const MINE_MAX = 300; // KOTs remembered as sent from this phone
 const MINE_MS = 24 * 60 * 60 * 1000;
@@ -40,7 +41,8 @@ type Room = { no: string; name: string; pax: string; amt: number; kots: number }
  * C a settlement may be Room Credit (the bill goes to an occupied room's account),
  * D a settlement may be B.T.C. (the bill goes to a company's / client's account from state.btc),
  * E a bill made from the phone may carry a discount % (up to state.dmax), L a settlement may give an allowance (up to state.amax),
- * G a bill made from the phone may carry the guest's mobile number and name, N that mobile number is compulsory on a bill.
+ * G a bill made from the phone may carry the guest's mobile number and name, N that mobile number is compulsory on a bill,
+ * U guests may ask for an order from the QR printed for a table: the phone lists those requests and a waiter accepts or declines them.
  */
 type Outlet = Named & { f: string };
 /** A table of one outlet (o). st: 0 free, 1 a KOT is running, 2 bill made and not settled (no KOT till then). amt: its KOTs / bill so far. */
@@ -67,6 +69,9 @@ type Menu = {
   dly: [number, number]; // minutes after which a KOT is "delayed", and minutes after that for "repeat delay" (0 = no delay time set)
 };
 
+/** A guest's order from a table's QR that no waiter has answered yet. at = when it was asked, on this phone's clock. */
+type GReq = { id: string; o: string; t: string; items: { c: string; q: number }[]; note: string; at: number };
+
 type OrderBody = {
   cid: string;
   outlet: string;
@@ -92,6 +97,7 @@ type OrderBody = {
   gphone?: string; // bill: the guest's mobile number (10 digits; "" = none). Never kept on the phone
   gname?: string; // bill: the guest's name ("" = none)
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
+  req?: string; // a table's KOT that answers a guest's request from the table's QR: the request's id
   waiter: string;
   by: string;
   items: { c: string; q: number; m: string }[];
@@ -128,7 +134,7 @@ function whereOf(r: { room: string; tbl?: string }): string {
 }
 
 type Line = { q: number; m: string };
-type View = "room" | "items" | "review" | "bill" | "shift" | "settle" | "sent" | "recent" | "status" | "who";
+type View = "room" | "items" | "review" | "bill" | "shift" | "settle" | "sent" | "recent" | "status" | "who" | "reqs";
 
 /* ------------------------------------------------------------------ helpers */
 
@@ -392,6 +398,11 @@ export default function KotStaffApp({ code }: { code: string }) {
   const clkRef = useRef<{ sec: number; at: number } | null>(null); // the hotel's clock (seconds of its day) at a moment of this phone's
   const toneRef = useRef<Tone>({ ctx: null, wait: 0 });
   const toldRef = useRef<Record<string, number>>({}); // KOT -> the delay level a tone was already given for
+  // guests' orders from a table's QR: the ones waiting, and the one this phone opened to send on
+  const [reqs, setReqs] = useState<GReq[]>([]);
+  const [req, setReq] = useState<{ id: string; o: string; t: string } | null>(null);
+  const reqSeen = useRef<Set<string>>(new Set());
+  const reqBusy = useRef(false);
 
   /* ---- start: the staff key from the "#" part, then what this phone remembers ---- */
   useEffect(() => {
@@ -604,7 +615,7 @@ export default function KotStaffApp({ code }: { code: string }) {
           return;
         }
         const msg = r.j && typeof r.j.error === "string" ? r.j.error : "";
-        if (r.status === 400 || r.status === 413 || r.status === 422) {
+        if (r.status === 400 || r.status === 409 || r.status === 413 || r.status === 422) {
           // refused as it is (room vacated, item off the menu ...): it never became an order
           setRecent((list) => list.filter((x) => x.cid !== cid));
           tryRef.current = null;
@@ -751,6 +762,11 @@ export default function KotStaffApp({ code }: { code: string }) {
       setNoteFor("");
     }
   }, [active]);
+
+  // the guest's request opened on this phone belongs to one table: another table (or none) lets go of it
+  useEffect(() => {
+    if (req && (!tblMode || curOutlet !== req.o || table !== req.t)) setReq(null);
+  }, [req, tblMode, curOutlet, table]);
 
   // another room, table or outlet: "complimentary" is asked for again, never carried over
   useEffect(() => {
@@ -903,6 +919,91 @@ export default function KotStaffApp({ code }: { code: string }) {
     if (level > 0) alarm(level);
   }, [myPend, ready, menu, K, alarm]);
 
+  /* ---- guests' orders from a table's QR: listed while the hotel has table QR on, with a tone for a new one ---- */
+  const reqOn = !!menu?.outlets.some((o) => o.f.includes("U"));
+  const loadReqs = useCallback(async () => {
+    if (!skey || reqBusy.current) return;
+    reqBusy.current = true;
+    try {
+      const r = await call("requests");
+      if (!r.ok || !r.j) return;
+      const now = Date.now();
+      const list: GReq[] = [];
+      for (const x of Array.isArray(r.j.reqs) ? (r.j.reqs as Record<string, unknown>[]) : []) {
+        if (!x || typeof x.id !== "string") continue;
+        const items = (Array.isArray(x.items) ? (x.items as Record<string, unknown>[]) : [])
+          .map((i) => ({ c: str(i?.c), q: Number(i?.q) }))
+          .filter((i) => i.c !== "" && Number.isInteger(i.q) && i.q > 0);
+        list.push({ id: x.id, o: str(x.outlet), t: str(x.table), items, note: str(x.note), at: now - (Number(x.age) || 0) * 1000 });
+      }
+      const seen = reqSeen.current;
+      const fresh = list.some((x) => !seen.has(x.id));
+      reqSeen.current = new Set(list.map((x) => x.id));
+      setReqs(list);
+      if (fresh) alarm(2);
+    } catch {
+      /* the next round asks again */
+    } finally {
+      reqBusy.current = false;
+    }
+  }, [skey, call, alarm]);
+
+  useEffect(() => {
+    if (!skey || !reqOn) {
+      setReqs([]);
+      return;
+    }
+    void loadReqs();
+    const t = setInterval(() => {
+      if (!document.hidden) void loadReqs();
+    }, REQ_EVERY_MS);
+    const seen = () => {
+      if (!document.hidden) void loadReqs();
+    };
+    document.addEventListener("visibilitychange", seen);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", seen);
+    };
+  }, [skey, reqOn, loadReqs]);
+
+  /** Opens a guest's request as that table's order on Review: the waiter checks it, may change it, and sends it as usual. */
+  const acceptReq = (r: GReq) => {
+    if (Object.keys(cart).length > 0 && req?.id !== r.id && !window.confirm("Open this guest's order? The items chosen so far will be removed.")) return;
+    setMode("table");
+    lsSet(K + ":mode", "table");
+    setOutlet(r.o);
+    lsSet(K + ":outlet", r.o);
+    setTable(r.t);
+    setCart(Object.fromEntries(r.items.slice(0, MAX_LINES).map((i) => [i.c, { q: Math.min(99, i.q), m: "" }])));
+    setNote(r.note);
+    setPax("");
+    setGrp("");
+    setItemQ("");
+    setNoteFor("");
+    setRoomQ("");
+    setNotice("");
+    tryRef.current = null;
+    setReq({ id: r.id, o: r.o, t: r.t });
+    go("review");
+  };
+
+  const declineReq = async (r: GReq) => {
+    if (!window.confirm(`Decline the guest's order of Table ${r.t}? The guest's phone will say "Please call the waiter".`)) return;
+    try {
+      await call("requests", JSON.stringify({ id: r.id, no: true }));
+    } catch {
+      setNotice("No connection: the guest's order was not declined. Try again.");
+      return;
+    }
+    if (req?.id === r.id) setReq(null);
+    setReqs((l) => l.filter((x) => x.id !== r.id));
+    void loadReqs();
+  };
+
+  // the banner counts the ones still to be answered: not the one open on Review on this phone
+  const waitingReqs = req ? reqs.filter((x) => x.id !== req.id) : reqs;
+
   const pickSnd = (on: boolean) => {
     setSnd(on);
     sndRef.current = on;
@@ -975,6 +1076,8 @@ export default function KotStaffApp({ code }: { code: string }) {
       note: note.trim(),
       ...(isCmp ? { compl: true, ...(tblMode && cmpRec ? { croom: cmpRec.no } : {}) } : {}),
       ...(hcRec ? { hc: hcRec.c } : {}),
+      // it answers a guest's request from this table's QR: the server gives the request to the first phone only
+      ...(req && tblMode && req.o === curOutlet && req.t === table ? { req: req.id } : {}),
     };
     // the same order pressed again (after a network error) keeps its id, so it cannot print twice
     const sig = JSON.stringify(base);
@@ -1332,6 +1435,75 @@ export default function KotStaffApp({ code }: { code: string }) {
               &rsaquo;
             </span>
           </button>
+        )}
+
+        {/* guests asked for an order from a table's QR: said on every screen until a waiter answers */}
+        {waitingReqs.length > 0 && view !== "reqs" && (
+          <button
+            type="button"
+            onClick={() => go("reqs")}
+            className="mb-3 flex w-full items-center gap-2 rounded-xl bg-[#5f1c24] px-3.5 py-3 text-left text-[14.5px] font-semibold text-[#ffd98a] shadow-sm active:bg-[#4d151c]"
+          >
+            <span className="min-w-0 flex-1">
+              {waitingReqs.length === 1
+                ? `Table ${waitingReqs[0].t} · a guest's order is waiting for you`
+                : `${waitingReqs.length} guests' orders are waiting (Table ${[...new Set(waitingReqs.map((x) => x.t))].slice(0, 4).join(", ")})`}
+            </span>
+            <span aria-hidden className="shrink-0 text-lg leading-none">
+              &rsaquo;
+            </span>
+          </button>
+        )}
+
+        {view === "reqs" && (
+          <>
+            <p className="mb-3 px-1 text-[13px] leading-snug text-[#5f5544]">
+              Orders sent by guests from the QR on their table. Check with the guest, then Accept: it opens as that table&apos;s order for you to send.
+            </p>
+            {reqs.length === 0 && <div className={`${CARD} text-center text-[15px] text-[#5f5544]`}>No guest&apos;s order is waiting.</div>}
+            {reqs.map((r) => {
+              const olt = menu.outlets.find((o) => o.c === r.o);
+              const billed = menu.tables.find((x) => x.o === r.o && x.no === r.t)?.st === 2;
+              const mins = Math.max(0, Math.floor((Date.now() - r.at) / 60000));
+              return (
+                <section key={r.id} className="mb-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+                  <div className="flex items-baseline justify-between gap-2 bg-[#5f1c24] px-4 py-2.5 text-[#ffd98a]">
+                    <span className="shrink-0 text-[19px] font-bold">Table {r.t}</span>
+                    <span className="min-w-0 truncate text-[12.5px]">
+                      {olt?.n || r.o} &middot; {mins < 1 ? "just now" : `${mins} min ago`}
+                    </span>
+                  </div>
+                  <ul className="px-4 py-2">
+                    {r.items.map((i) => (
+                      <li key={i.c} className="flex gap-3 py-1 text-[15px]">
+                        <span className="w-7 shrink-0 font-bold tabular-nums">{i.q}</span>
+                        <span className="min-w-0 flex-1 break-words">{menu.items.find((x) => x.o === r.o && x.c === i.c)?.n || i.c}</span>
+                      </li>
+                    ))}
+                  </ul>
+                  {r.note && <div className="px-4 pb-2 text-[13.5px] italic text-[#5f5544]">Note: {r.note}</div>}
+                  {billed && (
+                    <div role="alert" className="mx-4 mb-2 rounded-lg bg-red-50 px-3 py-2 text-[13.5px] font-medium text-red-800">
+                      The bill of this table is already made: it cannot take a KOT until it is settled.
+                    </div>
+                  )}
+                  <div className="grid grid-cols-2 gap-2 px-4 pb-4 pt-1">
+                    <button type="button" onClick={() => void declineReq(r)} className="rounded-xl bg-[#d3d8e1] py-3 text-[15px] font-semibold active:bg-[#c3c9d4]">
+                      Decline
+                    </button>
+                    <button
+                      type="button"
+                      disabled={billed}
+                      onClick={() => acceptReq(r)}
+                      className="rounded-xl bg-[#178a36] py-3 text-[15px] font-bold text-white active:bg-[#126e2b] disabled:opacity-40"
+                    >
+                      Accept &rsaquo;
+                    </button>
+                  </div>
+                </section>
+              );
+            })}
+          </>
         )}
 
         {/* ---------------- Step 1: room ---------------- */}
@@ -1752,6 +1924,11 @@ export default function KotStaffApp({ code }: { code: string }) {
         {/* ---------------- Step 3: review ---------------- */}
         {view === "review" && (
           <>
+            {req && (
+              <div className="mb-3 rounded-xl bg-[#fff1d1] px-3.5 py-2.5 text-[13.5px] font-medium leading-snug text-[#7a4300] ring-1 ring-[#e9b44c]">
+                A guest&apos;s order from the QR on Table {req.t}. Check it with the guest, change it if needed, then send it.
+              </div>
+            )}
             <section className={`${CARD} text-center`}>
               <div className="text-[12px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">{tblMode ? "Check the table" : "Check the room"}</div>
               <div className="mt-1 text-[34px] font-bold leading-tight">{whereNow}</div>
