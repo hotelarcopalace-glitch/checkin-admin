@@ -1289,14 +1289,20 @@ function OccMeta({ label, value, mark }: { label: string; value: string; mark?: 
   );
 }
 
-/** One fact in the folio's header box. */
+/** One fact in the folio's stay box. */
 function FolioFact({ label, value, wide, gold }: { label: string; value: string; wide?: boolean; gold?: boolean }) {
   return (
-    <div className={wide ? "col-span-2" : ""}>
-      <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">{label}</div>
-      <div className={`break-words leading-snug ${gold ? "font-medium text-[#8a5a0a]" : ""}`}>{value || "—"}</div>
+    <div className={`min-w-0 ${wide ? "col-span-3" : ""}`}>
+      <div className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#9a8f7b]">{label}</div>
+      <div className={`mt-0.5 break-words text-[12.5px] leading-snug ${gold ? "font-semibold text-[#8a5a0a]" : "font-medium text-[#3a3226]"}`}>{value || "—"}</div>
     </div>
   );
+}
+
+const FOLIO_MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+/** "20261221" -> "21 Dec 2026". */
+function folioDay(d: string) {
+  return /^\d{8}$/.test(d) ? `${Number(d.slice(6, 8))} ${FOLIO_MONTHS[Number(d.slice(4, 6)) - 1] ?? ""} ${d.slice(0, 4)}` : "";
 }
 
 /**
@@ -1311,20 +1317,33 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
     const room = c.room - r.sum.room;
     const tax = c.taxes - r.sum.taxes;
     const extra: (FolioLine & { est?: boolean })[] = [];
-    if (Math.abs(room) >= 0.005) extra.push({ date: "", vno: "", text: "Room Charges (today)", dr: room, cr: 0, est: true });
-    if (Math.abs(tax) >= 0.005) extra.push({ date: "", vno: "", text: "GST (today)", dr: tax, cr: 0, est: true });
+    if (Math.abs(room) >= 0.005) extra.push({ date: "", vno: "", text: "Room Charges", dr: room, cr: 0, est: true });
+    if (Math.abs(tax) >= 0.005) extra.push({ date: "", vno: "", text: "GST", dr: tax, cr: 0, est: true });
     rows.unshift(...extra);
   }
   let bal = 0;
   const shown = rows.map((l) => ({ ...l, bal: (bal += l.dr - l.cr) }));
-  const totDr = rows.reduce((a, l) => a + l.dr, 0);
-  const totCr = rows.reduce((a, l) => a + l.cr, 0);
-  const day = (d: string) => (d ? `${d.slice(6, 8)}/${d.slice(4, 6)}` : "");
+  // the postings day by day: one heading for each date
+  const groups: { head: string; note: string; lines: typeof shown }[] = [];
+  for (const l of shown) {
+    const head = l.est ? "Today" : folioDay(l.date) || "Other bills";
+    const last = groups[groups.length - 1];
+    if (last && last.head === head) last.lines.push(l);
+    else groups.push({ head, note: l.est ? "not posted yet" : "", lines: [l] });
+  }
+  // the three figures on top: from the lines, or from the summary of an older CHECKIN
+  const totDr = r.hasFolio ? rows.reduce((a, l) => a + l.dr, 0) : c ? c.balance + r.adv : 0;
+  const totCr = r.hasFolio ? rows.reduce((a, l) => a + l.cr, 0) : c ? r.adv : 0;
+  const due = totDr - totCr;
+  const anyBill = r.hasFolio || !!c;
+  // the three figures stay whole on a narrow phone: longer amounts are set smaller
+  const longest = Math.max(money(totDr).length, money(totCr).length, money(due).length);
+  const figure = { fontSize: longest >= 12 ? "clamp(11.5px,3.7vw,14px)" : longest >= 11 ? "clamp(13px,4.1vw,15.5px)" : "clamp(14px,4.5vw,17px)" };
   // expected check-out: the date from the nights given at check-in; on the 24-hour plan the time is the arrival time
-  const arrTime = r.arr.includes(" ") ? r.arr.split(" ")[1] : "";
+  const [arrDate, arrTime = ""] = r.arr.split(" ");
   const co = r.coPlan ?? "";
   const outTime = /^\d\d:\d\d/.test(co) ? co.slice(0, 5) : /24/.test(co) ? arrTime : "";
-  const out = r.dep ? `${r.dep}${outTime ? ` ${outTime}` : ""}` : "";
+  const nights = r.stay === null || r.stay === undefined ? "" : `${r.stay} ${r.stay === 1 ? "night" : "nights"}`;
   return (
     <div className="fixed inset-0 z-30 flex flex-col bg-[#f6f2ea] text-[#241d12]">
       <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
@@ -1334,82 +1353,123 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
               <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <div className="grid h-10 min-w-12 shrink-0 place-items-center rounded-xl bg-[#fbf3e2] px-2 text-[15px] font-semibold tabular-nums text-[#7a5410]">{r.room.trim() || "—"}</div>
+          <div className="grid h-10 min-w-12 shrink-0 place-items-center rounded-xl bg-[#f3c063] px-2 text-[15px] font-semibold tabular-nums text-[#1c1710]">{r.room.trim() || "—"}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-semibold">{r.name || "—"}</div>
             <div className="truncate text-[11px] text-white/60">Folio · in house · as of {niceAsOf(asof) || "the last sync"}</div>
           </div>
         </div>
+        {anyBill && (
+          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white/[0.06] py-3 text-center ring-1 ring-white/10">
+            <div className="min-w-0 px-1">
+              <div className="whitespace-nowrap font-semibold leading-none tabular-nums" style={figure}>{money(totDr)}</div>
+              <div className="mt-1.5 text-[10px] font-medium text-white/65">Charges</div>
+            </div>
+            <div className="min-w-0 border-l border-white/10 px-1">
+              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#7fdc9a]" style={figure}>{money(totCr)}</div>
+              <div className="mt-1.5 text-[10px] font-medium text-white/65">Credit</div>
+            </div>
+            <div className="min-w-0 border-l border-white/10 px-1">
+              <div className={`whitespace-nowrap font-semibold leading-none tabular-nums ${due > 0.005 ? "text-[#f3c063]" : "text-[#7fdc9a]"}`} style={figure}>{money(due)}</div>
+              <div className="mt-1.5 text-[10px] font-medium text-white/65">Balance payable</div>
+            </div>
+          </div>
+        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-3 pb-[calc(env(safe-area-inset-bottom)+24px)]">
         <div className="mx-auto max-w-xl">
-          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-2xl bg-white px-3.5 py-3 text-[12.5px] shadow-sm ring-1 ring-black/5">
-            {r.billTo ? <FolioFact label="Bill to" value={r.billTo} wide /> : null}
-            <FolioFact label="Ref." value={r.ref} gold={r.ref !== "Direct"} />
-            <FolioFact label="Regd. no. · Pax" value={`${r.regd || "—"} · ${paxText(r.adults, r.children)}`} />
-            <FolioFact label="Plan" value={r.plan} />
-            <FolioFact label="C.O. plan" value={co ? (/^\d\d:\d\d/.test(co) ? `${co.slice(0, 5)} check out` : co) : "sent by the newer CHECKIN"} />
-            <FolioFact label="Check in" value={r.arr} />
-            <FolioFact label="Nights" value={r.stay === null || r.stay === undefined ? "" : String(r.stay)} />
-            <FolioFact label="Expected check out" value={out} />
-            <FolioFact label="Net tariff / night" value={money(r.net)} />
-            {r.cat ? <FolioFact label="Room type" value={r.cat} wide /> : null}
+          <div className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/[0.07]">
+            <div className="flex items-center gap-2 px-3.5 py-3">
+              <div className="shrink-0">
+                <div className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#9a8f7b]">Check in</div>
+                <div className="mt-0.5 text-[15px] font-semibold leading-snug tabular-nums">{arrDate || "—"}</div>
+                <div className="text-[11.5px] tabular-nums text-[#7a6f5c]">{arrTime || " "}</div>
+              </div>
+              <div className="flex min-w-0 flex-1 items-center gap-1.5" aria-hidden={!nights}>
+                <span className="h-px flex-1 bg-black/15" />
+                {nights ? <span className="shrink-0 rounded-full bg-[#1c1710] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#f3c063]">{nights}</span> : null}
+                <span className="h-px flex-1 bg-black/15" />
+              </div>
+              <div className="shrink-0 text-right">
+                <div className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#9a8f7b]">Expected check out</div>
+                <div className="mt-0.5 text-[15px] font-semibold leading-snug tabular-nums">{r.dep || "—"}</div>
+                <div className="text-[11.5px] tabular-nums text-[#7a6f5c]">{outTime || " "}</div>
+              </div>
+            </div>
+            <div className="grid grid-cols-3 gap-x-3 gap-y-2.5 border-t border-black/[0.07] bg-[#fdfbf6] px-3.5 py-3">
+              {r.billTo ? <FolioFact label="Bill to" value={r.billTo} wide /> : null}
+              <FolioFact label="Ref." value={r.ref} gold={r.ref !== "Direct"} wide={r.ref !== "Direct"} />
+              <FolioFact label="Regd. no." value={r.regd} />
+              <FolioFact label="Pax" value={paxText(r.adults, r.children)} />
+              <FolioFact label="Plan" value={r.plan} />
+              <FolioFact label="C.O. plan" value={/^\d\d:\d\d/.test(co) ? `${co.slice(0, 5)} check out` : co} />
+              <FolioFact label="Tariff / night" value={money(r.net)} />
+              {r.cat ? <FolioFact label="Room type" value={r.cat} /> : null}
+            </div>
           </div>
 
           {r.hasFolio ? (
-            <div className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
-              <table className="w-full table-fixed border-collapse text-[12px] tabular-nums">
+            <div className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/[0.07]">
+              <table className={`w-full table-fixed border-collapse tabular-nums ${longest >= 12 ? "text-[11px]" : "text-[12px]"}`}>
                 <colgroup>
                   <col />
-                  <col className="w-[64px]" />
-                  <col className="w-[64px]" />
-                  <col className="w-[70px]" />
+                  <col className={longest >= 12 ? "w-[76px]" : "w-[68px]"} />
+                  <col className={longest >= 12 ? "w-[64px]" : "w-[62px]"} />
+                  <col className={longest >= 12 ? "w-[84px]" : "w-[76px]"} />
                 </colgroup>
                 <thead>
-                  <tr className="bg-[#1c1710] text-[10.5px] uppercase tracking-wide text-white/80">
-                    <th className="px-2.5 py-2 text-left font-medium">Particulars</th>
-                    <th className="px-1 py-2 text-right font-medium">Charges</th>
-                    <th className="px-1 py-2 text-right font-medium">Credit</th>
-                    <th className="py-2 pl-1 pr-2.5 text-right font-medium">Balance</th>
+                  <tr className="text-[9.5px] uppercase tracking-[0.08em] text-[#9a8f7b]">
+                    <th className="px-3 pb-2 pt-2.5 text-left font-semibold">Particulars</th>
+                    <th className="px-1 pb-2 pt-2.5 text-right font-semibold">Charges</th>
+                    <th className="px-1 pb-2 pt-2.5 text-right font-semibold">Credit</th>
+                    <th className="pb-2 pl-1 pr-3 pt-2.5 text-right font-semibold">Balance</th>
                   </tr>
                 </thead>
-                <tbody>
-                  {shown.map((l, i) => (
-                    <tr key={i} className="border-t border-black/5 align-top">
-                      <td className="px-2.5 py-1.5">
-                        <div className="break-words text-[12.5px] leading-snug">{l.text}</div>
-                        <div className="text-[10.5px] leading-snug text-[#8a7f6b]">
-                          {l.est ? "not posted yet" : [day(l.date), l.vno ? `#${l.vno}` : ""].filter(Boolean).join(" · ")}
-                        </div>
-                      </td>
-                      <td className="px-1 py-1.5 text-right">{l.dr ? money(l.dr) : ""}</td>
-                      <td className="px-1 py-1.5 text-right text-[#1f6d33]">{l.cr ? money(l.cr) : ""}</td>
-                      <td className="py-1.5 pl-1 pr-2.5 text-right font-medium">{money(l.bal)}</td>
+                {groups.map((g, gi) => (
+                  <tbody key={gi}>
+                    <tr className="border-y border-black/[0.07] bg-[#f7f2e7]">
+                      <th colSpan={4} scope="colgroup" className="px-3 py-1.5 text-left text-[11px] font-semibold text-[#5c5242]">
+                        {g.head}
+                        {g.note ? <span className="ml-1.5 font-normal text-[#8a7f6b]">· {g.note}</span> : null}
+                      </th>
                     </tr>
-                  ))}
-                  {!shown.length && (
-                    <tr className="border-t border-black/5">
-                      <td colSpan={4} className="px-2.5 py-4 text-center text-[12.5px] text-[#7a6f5c]">
+                    {g.lines.map((l, i) => (
+                      <tr key={i} className={`align-top ${i ? "border-t border-black/[0.05]" : ""}`}>
+                        <td className="px-3 py-2">
+                          <div className="break-words text-[12.5px] leading-snug text-[#241d12]">{l.text}</div>
+                          {l.vno ? <div className="mt-0.5 text-[10.5px] leading-snug text-[#8a7f6b]">No. {l.vno}</div> : null}
+                        </td>
+                        <td className="px-1 py-2 text-right text-[#3a3226]">{l.dr ? money(l.dr) : ""}</td>
+                        <td className="px-1 py-2 text-right font-medium text-[#1f6d33]">{l.cr ? money(l.cr) : ""}</td>
+                        <td className="py-2 pl-1 pr-3 text-right font-semibold text-[#241d12]">{money(l.bal)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                ))}
+                {!shown.length && (
+                  <tbody>
+                    <tr className="border-t border-black/[0.07]">
+                      <td colSpan={4} className="px-3 py-5 text-center text-[12.5px] text-[#7a6f5c]">
                         Nothing is posted to this room yet.
                       </td>
                     </tr>
-                  )}
-                </tbody>
+                  </tbody>
+                )}
                 {shown.length > 0 && (
                   <tfoot>
-                    <tr className="border-t-2 border-black/15 bg-[#fbf7ee] font-semibold">
-                      <td className="px-2.5 py-2 text-[12.5px]">Total</td>
-                      <td className="px-1 py-2 text-right">{money(totDr)}</td>
-                      <td className="px-1 py-2 text-right text-[#1f6d33]">{totCr ? money(totCr) : ""}</td>
-                      <td className="py-2 pl-1 pr-2.5 text-right">{money(totDr - totCr)}</td>
+                    <tr className="bg-[#1c1710] font-semibold text-white">
+                      <td className="px-3 py-2.5 text-[11px] uppercase tracking-[0.08em] text-white/75">Total</td>
+                      <td className="px-1 py-2.5 text-right">{money(totDr)}</td>
+                      <td className="px-1 py-2.5 text-right text-[#7fdc9a]">{totCr ? money(totCr) : ""}</td>
+                      <td className={`py-2.5 pl-1 pr-3 text-right ${due > 0.005 ? "text-[#f3c063]" : "text-[#7fdc9a]"}`}>{money(due)}</td>
                     </tr>
                   </tfoot>
                 )}
               </table>
             </div>
           ) : c ? (
-            <div className="mt-3 rounded-2xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-black/5">
+            <div className="mt-3 rounded-2xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-black/[0.07]">
               <ChargeLine label="Room charges" amount={c.room} color="#2f5fd0" always />
               <ChargeLine label="F & B" amount={c.fb} color="#e08a1a" />
               <ChargeLine label="Laundry" amount={c.laundry} color="#12a39a" />
@@ -1422,24 +1482,20 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
                 <ChargeLine label="Transfer from other bills" amount={c.transfer} color="#4a4fc4" />
                 <ChargeLine label="Advance received" amount={-r.adv} color="#2f8a44" />
               </div>
+              <div className="mt-1 border-t border-black/10 pt-1">
+                <ChargeLine label="Balance payable" amount={c.balance} color={c.balance > 0.005 ? "#a11d22" : "#1f6d33"} always strong />
+              </div>
             </div>
           ) : null}
 
-          {(r.hasFolio || c) && (
-            <div className={`mt-3 flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2.5 ${(r.hasFolio ? totDr - totCr : c ? c.balance : 0) > 0.005 ? "bg-[#fdeceb] text-[#a11d22]" : "bg-[#e8f5ea] text-[#1f6d33]"}`}>
-              <span className="text-[12.5px] font-semibold uppercase tracking-wide">Balance payable</span>
-              <span className="text-[19px] font-semibold tabular-nums">{money(r.hasFolio ? totDr - totCr : c ? c.balance : 0)}</span>
-            </div>
-          )}
-
           <p className="mt-3 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
             {!r.hasFolio
-              ? "The line-by-line folio is sent by the newer CHECKIN on the hotel computer; until it is updated the summary is shown."
+              ? "The line-by-line folio and the check-out plan are sent by the newer CHECKIN on the hotel computer; until it is updated the summary is shown."
               : c?.today
                 ? "Arrived today: today's room rent and its GST are shown as they will be posted at the Night Audit."
                 : "Room rent is posted at the Night Audit, so today's rent is not in this folio yet."}
             <br />
-            Advance = room advance received and not yet adjusted in a bill.
+            Credit = room advance received and not yet adjusted in a bill.
           </p>
         </div>
       </div>
