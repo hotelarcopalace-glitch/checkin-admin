@@ -628,24 +628,58 @@ function roomTiles(occ: Occ): { cats: { name: string; tiles: Tile[] }[]; count: 
   return { cats, count };
 }
 
+const ST_KEYS: RoomSt[] = ["O", "D", "V", "N", "B"];
+/** The colour of each state as a small mark: on the dark header and on a white card. */
+const ST_MARK: Record<RoomSt, { dark: string; light: string }> = {
+  O: { dark: "#5b7dff", light: "#2443c2" },
+  D: { dark: "#2ccbdc", light: "#12b3c4" },
+  V: { dark: "#4fd07a", light: "#178a36" },
+  N: { dark: "#f2595f", light: "#c1272d" },
+  B: { dark: "#9a927f", light: "#3a352c" },
+};
+
+/** The five counts as one strip: a bar split in proportion, then each count with its name. */
+function StatusStrip({ count, dark }: { count: Record<RoomSt, number>; dark?: boolean }) {
+  const total = ST_KEYS.reduce((a, k) => a + count[k], 0);
+  const mark = (k: RoomSt) => (dark ? ST_MARK[k].dark : ST_MARK[k].light);
+  return (
+    <div>
+      <div className={`flex h-1.5 gap-[3px] overflow-hidden rounded-full ${total ? "" : dark ? "bg-white/10" : "bg-black/10"}`} aria-hidden>
+        {ST_KEYS.filter((k) => count[k] > 0).map((k) => (
+          <span key={k} className="rounded-full" style={{ flex: `${count[k]} 1 0%`, background: mark(k) }} />
+        ))}
+      </div>
+      <div className="mt-3 grid grid-cols-5">
+        {ST_KEYS.map((k, i) => (
+          <div key={k} className={`min-w-0 px-0.5 text-center ${i ? (dark ? "border-l border-white/10" : "border-l border-black/10") : ""}`}>
+            <div className={`text-[21px] font-semibold leading-none tabular-nums ${count[k] ? (dark ? "text-white" : "text-[#241d12]") : dark ? "text-white/35" : "text-[#b9b0a0]"}`}>
+              {count[k]}
+            </div>
+            <div className={`mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium ${dark ? "text-white/65" : "text-[#6e6350]"}`}>
+              <span className="hidden h-1.5 w-1.5 shrink-0 rounded-full min-[360px]:block" style={{ background: mark(k) }} aria-hidden />
+              <span className="truncate">{ST_NAME[k]}</span>
+            </div>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}
+
 /** The five counts, coloured as in CHECKIN: opens Room status. */
 function RoomButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
   const { count } = roomTiles(occ);
+  const total = ST_KEYS.reduce((a, k) => a + count[k], 0);
   return (
-    <button onClick={onOpen} className="mt-3 flex w-full items-center gap-3 rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
-      <div className="min-w-0 flex-1">
-        <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Room status</div>
-        <div className="mt-2.5 flex flex-wrap gap-2">
-          {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
-            <span key={k} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
-              {ST_NAME[k]} {count[k]}
-            </span>
-          ))}
-        </div>
+    <button onClick={onOpen} className="mt-3 block w-full rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
+      <div className="mb-3 flex items-center gap-2">
+        <div className="min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Room status</div>
+        <span className="text-[11.5px] tabular-nums text-[#8a7f6b]">{total} rooms</span>
+        <svg width="16" height="16" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
+          <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
       </div>
-      <svg width="18" height="18" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
-        <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <StatusStrip count={count} />
     </button>
   );
 }
@@ -898,18 +932,17 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
             </div>
           </div>
         </div>
-        <div className="mx-auto mt-3 flex max-w-xl flex-wrap gap-1.5">
-          {(["O", "D", "V", "N", "B"] as RoomSt[]).map((k) => (
-            <span key={k} className={`rounded-lg px-3 py-1.5 text-[13.5px] font-semibold tabular-nums ${ST_TILE[k]}`}>
-              {ST_NAME[k]} {count[k]}
-            </span>
-          ))}
+        <div className="mx-auto mt-3 max-w-xl rounded-2xl bg-white/[0.06] px-3 pb-2.5 pt-3 ring-1 ring-white/10">
+          <StatusStrip count={count} dark />
+          {anySum && (
+            <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-white/10 pt-2.5">
+              <div className="min-w-0 text-[11.5px] text-white/60">
+                <span className="font-medium text-white/80">Balance payable</span> · all rooms in house
+              </div>
+              <div className="shrink-0 text-[16px] font-semibold tabular-nums text-[#f3c063]">₹{money(due, 0)}</div>
+            </div>
+          )}
         </div>
-        {anySum && (
-          <div className="mx-auto mt-2 max-w-xl text-[12px] text-white/70">
-            Balance payable, all rooms in house: <span className="font-semibold tabular-nums text-white">₹{money(due, 0)}</span>
-          </div>
-        )}
       </div>
 
       <div className={`flex-1 overflow-y-auto px-4 ${sel ? "pb-[62vh]" : "pb-[calc(env(safe-area-inset-bottom)+24px)]"}`}>
