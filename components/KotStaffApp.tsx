@@ -1413,26 +1413,44 @@ export default function KotStaffApp({ code }: { code: string }) {
                       }
                       go("items");
                     }}
-                    className={`min-w-0 rounded-xl px-1.5 py-2.5 text-center shadow-sm ring-1 ring-black/10 ${
+                    className={`relative min-w-0 rounded-xl px-1.5 py-2.5 text-center shadow-sm ring-1 ${
                       x.st === 2
                         ? stlOn
-                          ? "bg-[#e3f3e8] active:bg-[#cfe9d7]"
-                          : "bg-[#ece7dc] text-[#9a917f]"
+                          ? "bg-[#e3f3e8] ring-black/10 active:bg-[#cfe9d7]"
+                          : "bg-[#ece7dc] text-[#9a917f] ring-black/10"
                         : x.st === 1
-                          ? "bg-[#fff1d1] active:bg-[#fbe5b0]"
-                          : "bg-white active:bg-[#fbf3e0]"
+                          ? "bg-[#fff1d1] ring-[#e9b44c] active:bg-[#fbe5b0]"
+                          : "bg-white ring-black/10 active:bg-[#fbf3e0]"
                     } ${table === x.no ? "outline outline-2 outline-[#e39a1b]" : ""}`}
                   >
+                    {x.st === 1 && <span aria-hidden className="absolute right-1.5 top-1.5 h-2 w-2 rounded-full bg-[#e08a1a]" />}
                     <div className="text-[22px] font-bold leading-none">{x.no}</div>
-                    <div className={`mt-1.5 text-[11px] font-medium ${x.st === 1 ? "text-[#9a5b00]" : x.st === 2 && stlOn ? "text-[#1d6b3a]" : "text-[#8a7f6b]"}`}>
-                      {x.st === 2 ? (stlOn ? "Settle bill" : "Bill pending") : x.st === 1 ? "Running" : "Free"}
-                    </div>
-                    <div className="mt-0.5 text-[11px] tabular-nums text-[#6b604d]">
-                      {x.st !== 0 && x.amt > 0 ? `Rs ${Math.round(x.amt).toLocaleString("en-IN")}` : "\u00a0"}
-                    </div>
+                    {x.st === 1 ? (
+                      <>
+                        <div className="mt-1.5 text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[#9a5b00]">Running</div>
+                        <div className={`mt-0.5 whitespace-nowrap font-bold tabular-nums leading-tight text-[#7a4300] ${x.amt >= 100000 ? "text-[11px] tracking-tight" : "text-[12.5px]"}`}>
+                          {x.amt > 0 ? `Rs ${Math.round(x.amt).toLocaleString("en-IN")}` : "order"}
+                        </div>
+                      </>
+                    ) : (
+                      <>
+                        <div className={`mt-1.5 text-[11px] font-medium ${x.st === 2 && stlOn ? "text-[#1d6b3a]" : "text-[#8a7f6b]"}`}>
+                          {x.st === 2 ? (stlOn ? "Settle bill" : "Bill pending") : "Free"}
+                        </div>
+                        <div className="mt-0.5 text-[11px] tabular-nums text-[#6b604d]">
+                          {x.st !== 0 && x.amt > 0 ? `Rs ${Math.round(x.amt).toLocaleString("en-IN")}` : "\u00a0"}
+                        </div>
+                      </>
+                    )}
                   </button>
                 ))}
               </div>
+            )}
+            {tables.some((x) => x.st === 1) && (
+              <p className="mt-3 flex items-start gap-1.5 text-[12px] leading-snug text-[#5f5544]">
+                <span aria-hidden className="mt-[3px] h-2.5 w-2.5 shrink-0 rounded-full bg-[#e08a1a]" />
+                <span>Running order: KOTs of the table with no bill yet. The amount is an estimate, before the bill is made.</span>
+              </p>
             )}
             {tables.length > MAX_ROOM_TILES && (
               <p className="mt-3 text-center text-[13px] text-[#7a6f5c]">
@@ -1523,7 +1541,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               <span className="text-[17px] font-bold">{whereNow}</span>
               <span className="min-w-0 flex-1 truncate text-[13px] text-[#7a5410]">
                 {tblMode
-                  ? `${curOutletRec?.n || curOutlet}${tblRec?.st === 1 ? " · running" : ""}`
+                  ? `${curOutletRec?.n || curOutlet}${tblRec?.st === 1 ? ` · running${tblRec.amt > 0 && !canBill ? ` Rs ${Math.round(tblRec.amt).toLocaleString("en-IN")}` : ""}` : ""}`
                   : `${roomRec?.name ?? ""}${roomRec && roomRuns(roomRec) ? ` · running${roomRec.amt > 0 ? ` Rs ${Math.round(roomRec.amt).toLocaleString("en-IN")}` : ""}` : ""}`}
               </span>
               <span className="shrink-0 text-[12.5px] font-medium text-[#8a5a0a] underline">Change</span>
