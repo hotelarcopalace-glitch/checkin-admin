@@ -7,13 +7,13 @@ export const metadata: Metadata = {
   title: "CHECKIN Owner",
   description: "Your hotel's sold rooms, collection and sales on your phone.",
   manifest: "/owner/manifest.webmanifest",
-  appleWebApp: { capable: true, statusBarStyle: "black-translucent", title: "CHECKIN Owner" },
+  appleWebApp: { capable: true, statusBarStyle: "default", title: "CHECKIN Owner" },
   icons: { icon: "/icon-192.png", apple: "/apple-touch-icon.png" },
   robots: { index: false, follow: false },
 };
 
 export const viewport: Viewport = {
-  themeColor: "#1c1710",
+  themeColor: "#ef9f27",
   width: "device-width",
   initialScale: 1,
   viewportFit: "cover",

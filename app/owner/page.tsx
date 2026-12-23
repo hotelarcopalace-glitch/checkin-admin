@@ -392,7 +392,7 @@ export default function OwnerPage() {
   const idx = dates.indexOf(sel);
   const running = !!snap && sel === snap.wdate;
 
-  if (!ready) return <main className="min-h-dvh bg-[#f6f2ea]" />;
+  if (!ready) return <main className="min-h-dvh bg-[#e4e7ed]" />;
 
   if (!hotel) return <Setup onAdd={addHotel} />;
 
@@ -414,9 +414,9 @@ export default function OwnerPage() {
   const stale = snap ? Date.now() - new Date(snap.at).getTime() > 2 * 60 * 60 * 1000 : false;
 
   return (
-    <main className="min-h-dvh bg-[#f6f2ea] pb-10 text-[#241d12]">
+    <main className="min-h-dvh bg-[#e4e7ed] pb-10 text-[#241d12]">
       {/* top: hotel, date, period */}
-      <div className="sticky top-0 z-10 bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+      <div className="sticky top-0 z-10 bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-3">
           <button onClick={() => setSheet(true)} className="min-w-0 flex-1 text-left" aria-label="Hotels">
             <div className="flex items-center gap-1.5">
@@ -425,13 +425,13 @@ export default function OwnerPage() {
                 <path d="M2 4l4 4 4-4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
               </svg>
             </div>
-            <div className="text-[11px] uppercase tracking-[0.14em] text-[#efb04e]">Night Audit Summary</div>
+            <div className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5f1c24]">Night Audit Summary</div>
           </button>
           <button
             onClick={() => void refresh(hotel)}
             disabled={state === "loading"}
             aria-label="Refresh"
-            className="grid h-10 w-10 place-items-center rounded-full bg-white/10 active:bg-white/20 disabled:opacity-60"
+            className="grid h-10 w-10 place-items-center rounded-full bg-black/10 active:bg-black/20 disabled:opacity-60"
           >
             <svg width="18" height="18" viewBox="0 0 24 24" className={state === "loading" ? "animate-spin" : ""} aria-hidden>
               <path
@@ -448,12 +448,12 @@ export default function OwnerPage() {
 
         {snap && sel && (
           <div className="mx-auto mt-3 max-w-xl">
-            <div className="flex items-center gap-1 rounded-2xl bg-white/[0.06] p-1.5 ring-1 ring-white/10">
+            <div className="flex items-center gap-1 rounded-2xl bg-white shadow-sm p-1.5 ring-1 ring-black/5">
               <button
                 onClick={() => idx > 0 && setDate(dates[idx - 1])}
                 disabled={idx <= 0}
                 aria-label="Previous day"
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-white/10 disabled:opacity-25"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-black/5 disabled:opacity-25"
               >
                 <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden>
                   <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -461,8 +461,8 @@ export default function OwnerPage() {
               </button>
               <div className="min-w-0 flex-1 text-center">
                 <div className="truncate text-[15px] font-semibold leading-tight">{niceDate(sel)}</div>
-                <div className={`mt-0.5 flex items-center justify-center gap-1.5 text-[11px] ${running ? "text-[#f3c063]" : "text-white/60"}`}>
-                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "bg-[#f3c063]" : "bg-[#7fdc9a]"}`} aria-hidden />
+                <div className={`mt-0.5 flex items-center justify-center gap-1.5 text-[11px] ${running ? "font-medium text-[#9c4508]" : "text-[#6e6350]"}`}>
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "bg-[#c85a11]" : "bg-[#2f8a44]"}`} aria-hidden />
                   {running ? "Running day · figures so far" : "Night audit done"}
                 </div>
               </div>
@@ -470,19 +470,19 @@ export default function OwnerPage() {
                 onClick={() => idx < dates.length - 1 && setDate(dates[idx + 1])}
                 disabled={idx >= dates.length - 1}
                 aria-label="Next day"
-                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-white/10 disabled:opacity-25"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-black/5 disabled:opacity-25"
               >
                 <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden>
                   <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
                 </svg>
               </button>
             </div>
-            <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-white/[0.06] p-1 text-[12.5px] ring-1 ring-white/10">
+            <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-white shadow-sm p-1 text-[12.5px] ring-1 ring-black/5">
               {PERIODS.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => setPeriod(p.id)}
-                  className={`rounded-lg py-1.5 font-semibold transition ${period === p.id ? "bg-[#f3c063] text-[#1c1710]" : "text-white/70 active:bg-white/10"}`}
+                  className={`rounded-lg py-1.5 font-semibold transition ${period === p.id ? "bg-[#5f1c24] text-white shadow-sm" : "text-[#5c5242] active:bg-black/5"}`}
                 >
                   {p.label}
                 </button>
@@ -659,34 +659,25 @@ function roomTiles(occ: Occ): { cats: { name: string; tiles: Tile[] }[]; count: 
 }
 
 const ST_KEYS: RoomSt[] = ["O", "D", "V", "N", "B"];
-/** The colour of each state as a small mark: on the dark header and on a white card. */
-const ST_MARK: Record<RoomSt, { dark: string; light: string }> = {
-  O: { dark: "#5b7dff", light: "#2443c2" },
-  D: { dark: "#2ccbdc", light: "#12b3c4" },
-  V: { dark: "#4fd07a", light: "#178a36" },
-  N: { dark: "#f2595f", light: "#c1272d" },
-  B: { dark: "#9a927f", light: "#3a352c" },
-};
+/** The colour of each state as a small mark. */
+const ST_MARK: Record<RoomSt, string> = { O: "#2443c2", D: "#12b3c4", V: "#178a36", N: "#c1272d", B: "#3a352c" };
 
 /** The five counts as one strip: a bar split in proportion, then each count with its name. */
-function StatusStrip({ count, dark }: { count: Record<RoomSt, number>; dark?: boolean }) {
+function StatusStrip({ count }: { count: Record<RoomSt, number> }) {
   const total = ST_KEYS.reduce((a, k) => a + count[k], 0);
-  const mark = (k: RoomSt) => (dark ? ST_MARK[k].dark : ST_MARK[k].light);
   return (
     <div>
-      <div className={`flex h-1.5 gap-[3px] overflow-hidden rounded-full ${total ? "" : dark ? "bg-white/10" : "bg-black/10"}`} aria-hidden>
+      <div className={`flex h-1.5 gap-[3px] overflow-hidden rounded-full ${total ? "" : "bg-black/10"}`} aria-hidden>
         {ST_KEYS.filter((k) => count[k] > 0).map((k) => (
-          <span key={k} className="rounded-full" style={{ flex: `${count[k]} 1 0%`, background: mark(k) }} />
+          <span key={k} className="rounded-full" style={{ flex: `${count[k]} 1 0%`, background: ST_MARK[k] }} />
         ))}
       </div>
       <div className="mt-3 grid grid-cols-5">
         {ST_KEYS.map((k, i) => (
-          <div key={k} className={`min-w-0 px-0.5 text-center ${i ? (dark ? "border-l border-white/10" : "border-l border-black/10") : ""}`}>
-            <div className={`text-[21px] font-semibold leading-none tabular-nums ${count[k] ? (dark ? "text-white" : "text-[#241d12]") : dark ? "text-white/35" : "text-[#b9b0a0]"}`}>
-              {count[k]}
-            </div>
-            <div className={`mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium ${dark ? "text-white/65" : "text-[#6e6350]"}`}>
-              <span className="hidden h-1.5 w-1.5 shrink-0 rounded-full min-[360px]:block" style={{ background: mark(k) }} aria-hidden />
+          <div key={k} className={`min-w-0 px-0.5 text-center ${i ? "border-l border-black/10" : ""}`}>
+            <div className={`text-[21px] font-semibold leading-none tabular-nums ${count[k] ? "text-[#241d12]" : "text-[#b9b0a0]"}`}>{count[k]}</div>
+            <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-[#6e6350]">
+              <span className="hidden h-1.5 w-1.5 shrink-0 rounded-full min-[360px]:block" style={{ background: ST_MARK[k] }} aria-hidden />
               <span className="truncate">{ST_NAME[k]}</span>
             </div>
           </div>
@@ -851,7 +842,7 @@ function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
 
         {r && (
           <>
-            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-2xl bg-[#f6f2ea] px-3.5 py-3 text-[12.5px]">
+            <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-1.5 rounded-2xl bg-[#e4e7ed] px-3.5 py-3 text-[12.5px]">
               <div>
                 <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">Reference</div>
                 <div className={`break-words leading-snug ${r.ref === "Direct" ? "" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
@@ -944,29 +935,29 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   return (
-    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
-      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-3">
-          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
             <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
               <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[17px] font-semibold">Room status</div>
-            <div className="truncate text-[11px] text-white/60">
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">
               {hotel ? `${hotel} · ` : ""}as of {niceAsOf(asof) || "the last sync"}
             </div>
           </div>
         </div>
-        <div className="mx-auto mt-3 max-w-xl rounded-2xl bg-white/[0.06] px-3 pb-2.5 pt-3 ring-1 ring-white/10">
-          <StatusStrip count={count} dark />
+        <div className="mx-auto mt-3 max-w-xl rounded-2xl bg-white shadow-sm px-3 pb-2.5 pt-3 ring-1 ring-black/5">
+          <StatusStrip count={count} />
           {anySum && (
-            <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-white/10 pt-2.5">
-              <div className="min-w-0 text-[11.5px] text-white/60">
-                <span className="font-medium text-white/80">Balance payable</span> · all rooms in house
+            <div className="mt-3 flex items-baseline justify-between gap-3 border-t border-black/10 pt-2.5">
+              <div className="min-w-0 text-[11.5px] text-[#6e6350]">
+                <span className="font-medium text-[#241d12]">Balance payable</span> · all rooms in house
               </div>
-              <div className="shrink-0 text-[16px] font-semibold tabular-nums text-[#f3c063]">₹{money(due, 0)}</div>
+              <div className="shrink-0 text-[16px] font-semibold tabular-nums text-[#5f1c24]">₹{money(due, 0)}</div>
             </div>
           )}
         </div>
@@ -1006,10 +997,10 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
 
 /* ---- Room sales: Reports > Accounts > Front Office > Daily Sales, one card per room. ---- */
 
-/** The two kinds of room on the day: the mark on the dark header, the mark on the page, and the room badge. */
+/** The two kinds of room on the day: its mark and the room badge. */
 const SALE_KIND = {
-  occ: { dark: "#5b7dff", light: "#2443c2", badge: "bg-[#e6ebff] text-[#1a37b0]" },
-  out: { dark: "#f0914a", light: "#c85a11", badge: "bg-[#fdeede] text-[#9c4508]" },
+  occ: { light: "#2443c2", badge: "bg-[#e6ebff] text-[#1a37b0]" },
+  out: { light: "#c85a11", badge: "bg-[#fdeede] text-[#9c4508]" },
 };
 
 /** One room of the Daily Sales report: the guest and what was charged to the room on that day. */
@@ -1084,42 +1075,42 @@ function SaleSheet({ rows, date, running, hotel, onClose }: { rows: SaleRow[] | 
   const longest = money(all, 0).length + 1;
   const figure = { fontSize: longest >= 12 ? "clamp(11.5px,3.7vw,14px)" : longest >= 10 ? "clamp(13px,4.1vw,15.5px)" : "clamp(14px,4.5vw,17px)" };
   return (
-    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
-      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-3">
-          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
             <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
               <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[17px] font-semibold">Room sales</div>
-            <div className="truncate text-[11px] text-white/60">
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">
               {hotel ? `${hotel} · ` : ""}
               {niceDate(date)}
             </div>
           </div>
         </div>
         {rows && (
-          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white/[0.06] py-3 text-center ring-1 ring-white/10">
+          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white shadow-sm py-3 text-center ring-1 ring-black/5">
             {groups.map((g, i) => (
-              <div key={g.key} className={`min-w-0 px-1 ${i ? "border-l border-white/10" : ""}`}>
+              <div key={g.key} className={`min-w-0 px-1 ${i ? "border-l border-black/10" : ""}`}>
                 <div className="whitespace-nowrap font-semibold leading-none tabular-nums" style={figure}>
                   ₹{money(sum(g.list), 0)}
                 </div>
-                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-white/65">
-                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: SALE_KIND[g.key].dark }} aria-hidden />
+                <div className="mt-1.5 flex items-center justify-center gap-1 text-[10px] font-medium text-[#6e6350]">
+                  <span className="h-1.5 w-1.5 shrink-0 rounded-full" style={{ background: SALE_KIND[g.key].light }} aria-hidden />
                   <span className="truncate">
                     {g.key === "occ" ? "Occupied" : "Check out"} · {g.list.length}
                   </span>
                 </div>
               </div>
             ))}
-            <div className="min-w-0 border-l border-white/10 px-1">
-              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#f3c063]" style={figure}>
+            <div className="min-w-0 border-l border-black/10 px-1">
+              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#5f1c24]" style={figure}>
                 ₹{money(all, 0)}
               </div>
-              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">Total · with taxes</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">Total · with taxes</div>
             </div>
           </div>
         )}
@@ -1207,45 +1198,45 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
     return () => window.removeEventListener("popstate", onPop);
   }, []);
   return (
-    <div className="fixed inset-0 z-20 flex flex-col bg-[#f6f2ea] text-[#241d12]">
-      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-3">
-          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
             <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
               <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[17px] font-semibold">Occupancy list</div>
-            <div className="truncate text-[11px] text-white/60">
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">
               {hotel ? `${hotel} · ` : ""}as of {niceAsOf(asof) || "the last sync"}
             </div>
           </div>
         </div>
-        <div className="mx-auto mt-3 max-w-xl overflow-hidden rounded-2xl bg-white/[0.06] ring-1 ring-white/10">
+        <div className="mx-auto mt-3 max-w-xl overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
           <div className="grid grid-cols-[1fr_1fr_1.5fr] py-3 text-center">
             <div className="min-w-0 px-1">
               <div className="text-[21px] font-semibold leading-none tabular-nums">{occ.rooms.length}</div>
-              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">{occ.rooms.length === 1 ? "Room in house" : "Rooms in house"}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">{occ.rooms.length === 1 ? "Room in house" : "Rooms in house"}</div>
             </div>
-            <div className="min-w-0 border-l border-white/10 px-1">
+            <div className="min-w-0 border-l border-black/10 px-1">
               <div className="text-[21px] font-semibold leading-none tabular-nums">{occ.adults + occ.children}</div>
-              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">{occ.children ? `Pax · ${occ.children} ch` : "Pax"}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">{occ.children ? `Pax · ${occ.children} ch` : "Pax"}</div>
             </div>
-            <div className="min-w-0 border-l border-white/10 px-1">
-              <div className="text-[21px] font-semibold leading-none tabular-nums text-[#f3c063]">₹{money(total, 0)}</div>
-              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">Net tariff / night</div>
+            <div className="min-w-0 border-l border-black/10 px-1">
+              <div className="text-[21px] font-semibold leading-none tabular-nums text-[#5f1c24]">₹{money(total, 0)}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">Net tariff / night</div>
             </div>
           </div>
           {(anyGst || advTotal !== 0) && (
-            <div className="grid grid-cols-2 border-t border-white/10 text-[11.5px]">
+            <div className="grid grid-cols-2 border-t border-black/10 text-[11.5px]">
               <div className="flex items-baseline justify-between gap-2 px-3 py-2">
-                <span className="text-white/60">GST / night</span>
-                <span className="font-semibold tabular-nums text-white">{anyGst ? `₹${money(gstTotal, 0)}` : "—"}</span>
+                <span className="text-[#6e6350]">GST / night</span>
+                <span className="font-semibold tabular-nums text-[#241d12]">{anyGst ? `₹${money(gstTotal, 0)}` : "—"}</span>
               </div>
-              <div className="flex items-baseline justify-between gap-2 border-l border-white/10 px-3 py-2">
-                <span className="text-white/60">Advance</span>
-                <span className="font-semibold tabular-nums text-[#7fdc9a]">₹{money(advTotal, 0)}</span>
+              <div className="flex items-baseline justify-between gap-2 border-l border-black/10 px-3 py-2">
+                <span className="text-[#6e6350]">Advance</span>
+                <span className="font-semibold tabular-nums text-[#1f6d33]">₹{money(advTotal, 0)}</span>
               </div>
             </div>
           )}
@@ -1265,7 +1256,7 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
                   className="block w-full overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/[0.07] active:bg-[#fbf7ee]"
                 >
                   <div className="flex items-start gap-3 px-3.5 pt-3">
-                    <div className="grid h-11 min-w-12 shrink-0 place-items-center rounded-xl bg-[#1c1710] px-1.5 text-[15px] font-semibold tabular-nums text-[#f3c063]">{r.room.trim() || "—"}</div>
+                    <div className="grid h-11 min-w-12 shrink-0 place-items-center rounded-xl bg-[#5f1c24] px-1.5 text-[15px] font-semibold tabular-nums text-[#ffd98a]">{r.room.trim() || "—"}</div>
                     <div className="min-w-0 flex-1">
                       <div className="break-words text-[14.5px] font-semibold leading-snug">{r.name || "—"}</div>
                       <div className={`mt-0.5 break-words text-[12px] leading-snug ${r.ref === "Direct" ? "text-[#8a7f6b]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
@@ -1404,33 +1395,33 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
   const outTime = /^\d\d:\d\d/.test(co) ? co.slice(0, 5) : /24/.test(co) ? arrTime : "";
   const nights = r.stay === null || r.stay === undefined ? "" : `${r.stay} ${r.stay === 1 ? "night" : "nights"}`;
   return (
-    <div className="fixed inset-0 z-30 flex flex-col bg-[#f6f2ea] text-[#241d12]">
-      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+    <div className="fixed inset-0 z-30 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
         <div className="mx-auto flex max-w-xl items-center gap-3">
-          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
             <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
               <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           </button>
-          <div className="grid h-10 min-w-12 shrink-0 place-items-center rounded-xl bg-[#f3c063] px-2 text-[15px] font-semibold tabular-nums text-[#1c1710]">{r.room.trim() || "—"}</div>
+          <div className="grid h-10 min-w-12 shrink-0 place-items-center rounded-xl bg-[#5f1c24] px-2 text-[15px] font-semibold tabular-nums text-[#ffd98a]">{r.room.trim() || "—"}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[16px] font-semibold">{r.name || "—"}</div>
-            <div className="truncate text-[11px] text-white/60">Folio · in house · as of {niceAsOf(asof) || "the last sync"}</div>
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">Folio · in house · as of {niceAsOf(asof) || "the last sync"}</div>
           </div>
         </div>
         {anyBill && (
-          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white/[0.06] py-3 text-center ring-1 ring-white/10">
+          <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 rounded-2xl bg-white shadow-sm py-3 text-center ring-1 ring-black/5">
             <div className="min-w-0 px-1">
               <div className="whitespace-nowrap font-semibold leading-none tabular-nums" style={figure}>{money(totDr)}</div>
-              <div className="mt-1.5 text-[10px] font-medium text-white/65">Charges</div>
+              <div className="mt-1.5 text-[10px] font-medium text-[#6e6350]">Charges</div>
             </div>
-            <div className="min-w-0 border-l border-white/10 px-1">
-              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#7fdc9a]" style={figure}>{money(totCr)}</div>
-              <div className="mt-1.5 text-[10px] font-medium text-white/65">Credit</div>
+            <div className="min-w-0 border-l border-black/10 px-1">
+              <div className="whitespace-nowrap font-semibold leading-none tabular-nums text-[#1f6d33]" style={figure}>{money(totCr)}</div>
+              <div className="mt-1.5 text-[10px] font-medium text-[#6e6350]">Credit</div>
             </div>
-            <div className="min-w-0 border-l border-white/10 px-1">
-              <div className={`whitespace-nowrap font-semibold leading-none tabular-nums ${due > 0.005 ? "text-[#f3c063]" : "text-[#7fdc9a]"}`} style={figure}>{money(due)}</div>
-              <div className="mt-1.5 text-[10px] font-medium text-white/65">Balance payable</div>
+            <div className="min-w-0 border-l border-black/10 px-1">
+              <div className={`whitespace-nowrap font-semibold leading-none tabular-nums ${due > 0.005 ? "text-[#5f1c24]" : "text-[#1f6d33]"}`} style={figure}>{money(due)}</div>
+              <div className="mt-1.5 text-[10px] font-medium text-[#6e6350]">Balance payable</div>
             </div>
           </div>
         )}
@@ -1447,7 +1438,7 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
               </div>
               <div className="flex min-w-0 flex-1 items-center gap-1.5" aria-hidden={!nights}>
                 <span className="h-px flex-1 bg-black/15" />
-                {nights ? <span className="shrink-0 rounded-full bg-[#1c1710] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#f3c063]">{nights}</span> : null}
+                {nights ? <span className="shrink-0 rounded-full bg-[#5f1c24] px-2.5 py-1 text-[11px] font-semibold tabular-nums text-[#ffd98a]">{nights}</span> : null}
                 <span className="h-px flex-1 bg-black/15" />
               </div>
               <div className="shrink-0 text-right">
@@ -1517,11 +1508,11 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
                 )}
                 {shown.length > 0 && (
                   <tfoot>
-                    <tr className="bg-[#1c1710] font-semibold text-white">
+                    <tr className="bg-[#5f1c24] font-semibold text-white">
                       <td className="px-3 py-2.5 text-[11px] uppercase tracking-[0.08em] text-white/75">Total</td>
                       <td className="px-1 py-2.5 text-right">{money(totDr)}</td>
-                      <td className="px-1 py-2.5 text-right text-[#7fdc9a]">{totCr ? money(totCr) : ""}</td>
-                      <td className={`py-2.5 pl-1 pr-3 text-right ${due > 0.005 ? "text-[#f3c063]" : "text-[#7fdc9a]"}`}>{money(due)}</td>
+                      <td className="px-1 py-2.5 text-right text-[#a6ecb9]">{totCr ? money(totCr) : ""}</td>
+                      <td className={`py-2.5 pl-1 pr-3 text-right ${due > 0.005 ? "text-[#ffd98a]" : "text-[#a6ecb9]"}`}>{money(due)}</td>
                     </tr>
                   </tfoot>
                 )}
@@ -1632,7 +1623,7 @@ function Trend({
             <button
               key={m.id}
               onClick={() => onMetric(m.id)}
-              className={`rounded-md px-2.5 py-1 font-semibold ${metric === m.id ? "bg-[#1c1710] text-white" : "text-[#6b604d]"}`}
+              className={`rounded-md px-2.5 py-1 font-semibold ${metric === m.id ? "bg-[#5f1c24] text-white" : "text-[#6b604d]"}`}
             >
               {m.label}
             </button>
@@ -1755,7 +1746,7 @@ function KeyForm({ onAdd, cta }: { onAdd: (text: string) => string | null; cta: 
         className="w-full rounded-xl border border-[#d9cfbc] bg-white px-3.5 py-3 font-mono text-[15px] uppercase outline-none focus:border-[#ef9f27] focus:ring-2 focus:ring-[#ef9f27]/30"
       />
       {err && <p className="mt-2 text-[13px] text-red-700">{err}</p>}
-      <button type="submit" disabled={text.trim().length < 20} className="mt-3 h-12 w-full rounded-xl bg-[#ef9f27] text-[15px] font-semibold text-[#1c1710] active:bg-[#dd8f1c] disabled:opacity-50">
+      <button type="submit" disabled={text.trim().length < 20} className="mt-3 h-12 w-full rounded-xl bg-[#ef9f27] text-[15px] font-semibold text-[#2b1d0e] active:bg-[#dd8f1c] disabled:opacity-50">
         {cta}
       </button>
     </form>
@@ -1764,14 +1755,14 @@ function KeyForm({ onAdd, cta }: { onAdd: (text: string) => string | null; cta: 
 
 function Setup({ onAdd }: { onAdd: (text: string) => string | null }) {
   return (
-    <main className="min-h-dvh bg-[#1c1710] px-5 pb-10 pt-[calc(env(safe-area-inset-top)+36px)] text-white">
+    <main className="min-h-dvh bg-[#ef9f27] px-5 pb-10 pt-[calc(env(safe-area-inset-top)+36px)] text-[#2b1d0e]">
       <div className="mx-auto max-w-md">
         {/* eslint-disable-next-line @next/next/no-img-element */}
         <img src="/icon-192.png" alt="" width={64} height={64} className="rounded-2xl" />
         <h1 className="mt-5 text-[26px] font-semibold leading-tight">CHECKIN Owner</h1>
-        <p className="mt-2 text-[15px] leading-relaxed text-white/75">Sold rooms, collection and sales of your hotel, on your phone. The same figures as the Night Audit Summary report.</p>
+        <p className="mt-2 text-[15px] leading-relaxed text-[#2b1d0e]/80">Sold rooms, collection and sales of your hotel, on your phone. The same figures as the Night Audit Summary report.</p>
 
-        <div className="mt-7 rounded-2xl bg-[#f6f2ea] p-5 text-[#241d12]">
+        <div className="mt-7 rounded-2xl bg-white p-5 text-[#241d12] shadow-md">
           <h2 className="text-[15px] font-semibold">Add your hotel</h2>
           <ol className="mt-2 list-decimal space-y-1 pl-5 text-[13.5px] leading-snug text-[#5c5242]">
             <li>
@@ -1783,7 +1774,7 @@ function Setup({ onAdd }: { onAdd: (text: string) => string | null }) {
             <KeyForm onAdd={onAdd} cta="Add hotel" />
           </div>
         </div>
-        <p className="mt-5 text-[12px] leading-relaxed text-white/50">
+        <p className="mt-5 text-[12px] leading-relaxed text-[#2b1d0e]/70">
           The key stays in this phone. The figures are locked on the hotel computer before they are sent, and only this key opens them.
         </p>
       </div>
@@ -1809,7 +1800,7 @@ function HotelSheet({
   const [adding, setAdding] = useState(false);
   return (
     <div className="fixed inset-0 z-20 flex items-end bg-black/50" onClick={onClose}>
-      <div className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl bg-[#f6f2ea] px-4 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-4" onClick={(e) => e.stopPropagation()}>
+      <div className="max-h-[85dvh] w-full overflow-y-auto rounded-t-3xl bg-[#e4e7ed] px-4 pb-[calc(env(safe-area-inset-bottom)+20px)] pt-4" onClick={(e) => e.stopPropagation()}>
         <div className="mx-auto max-w-xl">
           <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-black/15" />
           <h2 className="text-[15px] font-semibold">Hotels on this phone</h2>
@@ -1878,7 +1869,7 @@ function InstallHint() {
           void evt.prompt();
           setEvt(null);
         }}
-        className="mt-6 h-11 w-full rounded-xl bg-[#1c1710] text-[14px] font-medium text-white active:opacity-90"
+        className="mt-6 h-11 w-full rounded-xl bg-[#5f1c24] text-[14px] font-medium text-white active:opacity-90"
       >
         Install as an app on this phone
       </button>
