@@ -448,34 +448,41 @@ export default function OwnerPage() {
 
         {snap && sel && (
           <div className="mx-auto mt-3 max-w-xl">
-            <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-1 rounded-2xl bg-white/[0.06] p-1.5 ring-1 ring-white/10">
               <button
                 onClick={() => idx > 0 && setDate(dates[idx - 1])}
                 disabled={idx <= 0}
                 aria-label="Previous day"
-                className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-lg active:bg-white/20 disabled:opacity-30"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-white/10 disabled:opacity-25"
               >
-                ‹
+                <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden>
+                  <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               </button>
-              <div className="text-center">
-                <div className="text-[15px] font-semibold">{niceDate(sel)}</div>
-                <div className={`text-[11px] ${running ? "text-[#efb04e]" : "text-white/60"}`}>{running ? "Running day — figures so far" : "Night audit done"}</div>
+              <div className="min-w-0 flex-1 text-center">
+                <div className="truncate text-[15px] font-semibold leading-tight">{niceDate(sel)}</div>
+                <div className={`mt-0.5 flex items-center justify-center gap-1.5 text-[11px] ${running ? "text-[#f3c063]" : "text-white/60"}`}>
+                  <span className={`h-1.5 w-1.5 shrink-0 rounded-full ${running ? "bg-[#f3c063]" : "bg-[#7fdc9a]"}`} aria-hidden />
+                  {running ? "Running day · figures so far" : "Night audit done"}
+                </div>
               </div>
               <button
                 onClick={() => idx < dates.length - 1 && setDate(dates[idx + 1])}
                 disabled={idx >= dates.length - 1}
                 aria-label="Next day"
-                className="grid h-9 w-9 place-items-center rounded-full bg-white/10 text-lg active:bg-white/20 disabled:opacity-30"
+                className="grid h-9 w-9 shrink-0 place-items-center rounded-xl active:bg-white/10 disabled:opacity-25"
               >
-                ›
+                <svg width="14" height="14" viewBox="0 0 12 12" aria-hidden>
+                  <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+                </svg>
               </button>
             </div>
-            <div className="mt-3 grid grid-cols-3 gap-1 rounded-full bg-white/10 p-1 text-[13px]">
+            <div className="mt-2 grid grid-cols-3 gap-1 rounded-xl bg-white/[0.06] p-1 text-[12.5px] ring-1 ring-white/10">
               {PERIODS.map((p) => (
                 <button
                   key={p.id}
                   onClick={() => setPeriod(p.id)}
-                  className={`rounded-full py-1.5 font-medium transition ${period === p.id ? "bg-[#ef9f27] text-[#1c1710]" : "text-white/75"}`}
+                  className={`rounded-lg py-1.5 font-semibold transition ${period === p.id ? "bg-[#f3c063] text-[#1c1710]" : "text-white/70 active:bg-white/10"}`}
                 >
                   {p.label}
                 </button>
@@ -511,14 +518,20 @@ export default function OwnerPage() {
 
         {!snap && state === "loading" && <p className="mt-10 text-center text-sm text-[#7a6f5c]">Getting the figures…</p>}
 
-        {snap?.occ && <OccButton occ={snap.occ} asof={snap.asof} onOpen={() => setOccOpen(true)} />}
+        {snap?.occ && (
+          <>
+            <GroupLabel left="In house now" right={niceAsOf(snap.asof) ? `as of ${niceAsOf(snap.asof)}` : ""} />
+            <OccButton occ={snap.occ} onOpen={() => setOccOpen(true)} />
+          </>
+        )}
         {snap?.occ?.free && <RoomButton occ={snap.occ} onOpen={() => setRsOpen(true)} />}
 
         {snap && rows && (
           <>
+            <GroupLabel left={PERIODS.find((p) => p.id === period)?.label ?? ""} right={`${period === "t" ? "" : "up to "}${shortDate(sel)}`} />
             <Tiles rows={rows} period={period} onSold={snap.occ?.sales ? () => setSaleOpen(true) : undefined} />
             {running && (
-              <p className="mt-3 rounded-xl bg-[#fff6e3] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#7a5410]">
+              <p className="mt-2.5 rounded-xl bg-[#fff6e3] px-3.5 py-2.5 text-[12.5px] leading-snug text-[#7a5410] ring-1 ring-[#f0dcae]">
                 This day is still running. Collection and F&amp;B are as of now; sold rooms and room revenue are added when the Night Audit is done.
               </p>
             )}
@@ -574,27 +587,43 @@ function Notice({ tone, title, children }: { tone: "red" | "amber"; title: strin
 
 const paxText = (adults: number, children: number) => (children ? `${adults} + ${children} ch` : String(adults));
 
-/** Rooms occupied right now and the guests in them: opens the Occupancy List. */
-function OccButton({ occ, asof, onOpen }: { occ: Occ; asof: string; onOpen: () => void }) {
+/** The small heading above a group of cards on the home screen. */
+function GroupLabel({ left, right }: { left: string; right?: string }) {
   return (
-    <button onClick={onOpen} className="mt-4 flex w-full items-center gap-3 rounded-2xl bg-[#1c1710] px-4 py-3 text-left text-white shadow-sm active:opacity-90">
-      <div className="min-w-0 flex-1">
-        <div className="text-[11px] font-medium uppercase tracking-[0.12em] text-[#efb04e]">Occupancy list</div>
-        <div className="mt-1.5 flex items-baseline gap-5">
-          <span className="tabular-nums">
-            <span className="text-[22px] font-semibold leading-none">{occ.rooms.length}</span>
-            <span className="ml-1.5 text-[12.5px] text-white/70">{occ.rooms.length === 1 ? "room occupied" : "rooms occupied"}</span>
-          </span>
-          <span className="tabular-nums">
-            <span className="text-[22px] font-semibold leading-none">{occ.adults + occ.children}</span>
-            <span className="ml-1.5 text-[12.5px] text-white/70">pax</span>
-          </span>
-        </div>
-        <div className="mt-1.5 text-[11px] text-white/50">In house now{niceAsOf(asof) ? ` · as of ${niceAsOf(asof)}` : ""}</div>
+    <div className="mb-2 mt-5 flex items-baseline justify-between gap-3 px-1">
+      <span className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5c5242]">{left}</span>
+      {right ? <span className="truncate text-[11.5px] text-[#8a7f6b]">{right}</span> : null}
+    </div>
+  );
+}
+
+const CARD_TITLE = "min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]";
+
+/** Rooms occupied right now and the guests in them: opens the Occupancy List. */
+function OccButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
+  const net = occ.rooms.reduce((a, r) => a + r.net, 0);
+  const cells: { value: string; label: string }[] = [
+    { value: String(occ.rooms.length), label: occ.rooms.length === 1 ? "Room" : "Rooms" },
+    { value: String(occ.adults + occ.children), label: occ.children ? `Pax · ${occ.children} ch` : "Pax" },
+    { value: `₹${money(net, 0)}`, label: "Net tariff / night" },
+  ];
+  return (
+    <button onClick={onOpen} className="block w-full rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
+      <div className="mb-3 flex items-center gap-2">
+        <div className={CARD_TITLE}>Occupancy list</div>
+        <span className="text-[11.5px] text-[#8a7f6b]">Guests &amp; folios</span>
+        <svg width="16" height="16" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
+          <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
       </div>
-      <svg width="18" height="18" viewBox="0 0 12 12" className="shrink-0 opacity-70" aria-hidden>
-        <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
-      </svg>
+      <div className="grid grid-cols-[1fr_1fr_1.5fr] text-center">
+        {cells.map((c, i) => (
+          <div key={c.label} className={`min-w-0 px-1 ${i ? "border-l border-black/10" : ""}`}>
+            <div className="whitespace-nowrap text-[21px] font-semibold leading-none tabular-nums text-[#241d12]">{c.value}</div>
+            <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">{c.label}</div>
+          </div>
+        ))}
+      </div>
     </button>
   );
 }
@@ -671,9 +700,9 @@ function RoomButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
   const { count } = roomTiles(occ);
   const total = ST_KEYS.reduce((a, k) => a + count[k], 0);
   return (
-    <button onClick={onOpen} className="mt-3 block w-full rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
+    <button onClick={onOpen} className="mt-2.5 block w-full rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
       <div className="mb-3 flex items-center gap-2">
-        <div className="min-w-0 flex-1 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Room status</div>
+        <div className={CARD_TITLE}>Room status</div>
         <span className="text-[11.5px] tabular-nums text-[#8a7f6b]">{total} rooms</span>
         <svg width="16" height="16" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
           <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
@@ -1508,30 +1537,32 @@ function Tiles({ rows, period, onSold }: { rows: Row[]; period: Period; onSold?:
   const occ = find(rows, "% of OCCUPANCY");
   const coll = find(rows, "Total :");
   const sale = find(rows, "TOTAL SALE");
-  const tile = "rounded-2xl bg-white px-3 py-3 shadow-sm ring-1 ring-black/5";
+  const label = "text-[10px] font-semibold uppercase tracking-[0.08em] text-[#8a7f6b]";
+  const figure = "mt-2 whitespace-nowrap text-[21px] font-semibold leading-none tabular-nums text-[#241d12]";
+  const note = "mt-1.5 truncate text-[10.5px] text-[#8a7f6b]";
   return (
-    <div className="mt-4 grid grid-cols-3 gap-2.5">
-      <button onClick={onSold} disabled={!onSold} className={`${tile} text-left ${onSold ? "active:bg-[#fbf7ef]" : ""}`}>
-        <div className="text-[11px] font-medium uppercase tracking-wide text-[#8a7f6b]">Sold rooms</div>
-        <div className="mt-1 flex items-center justify-between gap-1">
-          <span className="text-[24px] font-semibold leading-none tabular-nums">{sold && sold[period] !== null ? Math.round(sold[period]!).toLocaleString("en-IN") : "—"}</span>
+    <div className="grid grid-cols-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+      <button onClick={onSold} disabled={!onSold} className={`min-w-0 px-2.5 py-3 text-left ${onSold ? "active:bg-[#fbf7ef]" : ""}`}>
+        <div className={`${label} whitespace-nowrap`}>Sold rooms</div>
+        <div className="flex items-end justify-between gap-1">
+          <span className={figure}>{sold && sold[period] !== null ? Math.round(sold[period]!).toLocaleString("en-IN") : "—"}</span>
           {onSold && (
-            <svg width="15" height="15" viewBox="0 0 12 12" className="shrink-0 text-[#b07410]" aria-hidden>
+            <svg width="14" height="14" viewBox="0 0 12 12" className="mb-0.5 shrink-0 text-[#b07410]" aria-hidden>
               <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" />
             </svg>
           )}
         </div>
-        <div className="mt-1.5 text-[11.5px] text-[#8a7f6b]">{occ && occ[period] !== null ? `${occ[period]!.toFixed(1)}% occupied` : " "}</div>
+        <div className={note}>{occ && occ[period] !== null ? `${occ[period]!.toFixed(1)}% occupied` : " "}</div>
       </button>
-      <div className={tile}>
-        <div className="text-[11px] font-medium uppercase tracking-wide text-[#8a7f6b]">Collection</div>
-        <div className="mt-1 text-[24px] font-semibold leading-none tabular-nums">{compact(coll ? coll[period] : null)}</div>
-        <div className="mt-1.5 text-[11.5px] text-[#8a7f6b]">₹ received</div>
+      <div className="min-w-0 border-l border-black/[0.08] px-2.5 py-3">
+        <div className={label}>Collection</div>
+        <div className={figure}>{compact(coll ? coll[period] : null)}</div>
+        <div className={note}>₹ received</div>
       </div>
-      <div className={tile}>
-        <div className="text-[11px] font-medium uppercase tracking-wide text-[#8a7f6b]">Sale</div>
-        <div className="mt-1 text-[24px] font-semibold leading-none tabular-nums">{compact(sale ? sale[period] : null)}</div>
-        <div className="mt-1.5 text-[11.5px] text-[#8a7f6b]">₹ before taxes</div>
+      <div className="min-w-0 border-l border-black/[0.08] px-2.5 py-3">
+        <div className={label}>Sale</div>
+        <div className={figure}>{compact(sale ? sale[period] : null)}</div>
+        <div className={note}>₹ before taxes</div>
       </div>
     </div>
   );
@@ -1563,15 +1594,15 @@ function Trend({
   const bar = Math.max(2, step - 2.5);
   const selVal = find(snap.days[sel], row)?.t ?? null;
   return (
-    <section className="mt-4 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5">
+    <section className="mt-2.5 rounded-2xl bg-white p-4 shadow-sm ring-1 ring-black/5">
       <div className="flex items-center justify-between gap-2">
-        <h2 className="text-[13px] font-semibold">Day by day</h2>
-        <div className="flex gap-1 rounded-full bg-[#f1ebdf] p-0.5 text-[12px]">
+        <h2 className="text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">Day by day</h2>
+        <div className="flex gap-0.5 rounded-lg bg-[#f1ebdf] p-0.5 text-[11.5px]">
           {METRICS.map((m) => (
             <button
               key={m.id}
               onClick={() => onMetric(m.id)}
-              className={`rounded-full px-2.5 py-1 font-medium ${metric === m.id ? "bg-[#1c1710] text-white" : "text-[#6b604d]"}`}
+              className={`rounded-md px-2.5 py-1 font-semibold ${metric === m.id ? "bg-[#1c1710] text-white" : "text-[#6b604d]"}`}
             >
               {m.label}
             </button>
@@ -1619,14 +1650,14 @@ function Sections({ rows, period }: { rows: Row[]; period: Period }) {
         const ti = s.rows.findIndex((r) => norm(r.label) === totals[key]);
         const total = ti >= 0 ? s.rows[ti][period] : null;
         return (
-          <section key={s.title} className="mt-4 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
-            <h2 className="border-b border-[#f0e9dc] px-4 py-2.5 text-[13px] font-semibold">{titles[key] ?? s.title}</h2>
+          <section key={s.title} className="mt-2.5 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+            <h2 className="border-b border-[#f0e9dc] px-4 py-2.5 text-[11px] font-semibold uppercase tracking-[0.14em] text-[#b07410]">{titles[key] ?? s.title}</h2>
             <ul>
               {s.rows.map((r, i) => {
                 const isTotal = i === ti;
                 const part = ti >= 0 && i < ti && total && r[period] !== null ? Math.max(0, Math.min(1, r[period]! / total)) : null;
                 return (
-                  <li key={r.label} className={`px-4 py-2.5 ${isTotal ? "bg-[#fbf3e2]" : ""} ${i ? "border-t border-[#f5efe4]" : ""}`}>
+                  <li key={r.label} className={`px-4 py-2.5 ${isTotal ? "border-t border-black/10 bg-[#faf6ee]" : i ? "border-t border-[#f5efe4]" : ""}`}>
                     <div className="flex items-baseline justify-between gap-3">
                       <span className={`text-[13.5px] ${isTotal ? "font-semibold" : "text-[#4a4133]"}`}>{pretty(r.label)}</span>
                       <span className={`tabular-nums ${isTotal ? "text-[16px] font-semibold" : "text-[14px] font-medium"}`}>{cell(r, period)}</span>
