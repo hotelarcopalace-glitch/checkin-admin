@@ -632,12 +632,13 @@ function OccButton({ occ, onOpen }: { occ: Occ; onOpen: () => void }) {
 
 type RoomSt = "O" | "D" | "V" | "N" | "B";
 const ST_NAME: Record<RoomSt, string> = { O: "Occupied", D: "Departure", V: "Vacant", N: "Not ready", B: "Blocked" };
-const ST_TILE: Record<RoomSt, string> = {
-  O: "bg-[#2443c2] text-white",
-  D: "bg-[#12b3c4] text-white",
-  V: "bg-[#e9f6ec] text-[#178a36] ring-1 ring-[#178a36]/20",
-  N: "bg-[#c1272d] text-white",
-  B: "bg-[#161616] text-white ring-1 ring-white/25",
+/** Each state as a soft tint with its own strong colour for the text: the head of a room card, a room badge. */
+const ST_SOFT: Record<RoomSt, string> = {
+  O: "bg-[#e6ebff] text-[#1a37b0]",
+  D: "bg-[#dcf4f7] text-[#0b7783]",
+  V: "bg-[#e6f5ea] text-[#17803a]",
+  N: "bg-[#fdeceb] text-[#a11d22]",
+  B: "bg-[#ecebe8] text-[#3a352c]",
 };
 type Tile = { room: string; cat: string; st: RoomSt; row?: OccRow };
 
@@ -728,26 +729,16 @@ function billOf(r: OccRow): (Charges & { today: boolean }) | null {
   return { ...c, room: c.room + room, taxes: c.taxes + gst, total: c.total + room + gst, balance: c.balance + room + gst, today: true };
 }
 
-/** One amount on a room card: short label on the left, the amount in its own colour on the right. */
-function CardLine({ label, amount, color, always, strong }: { label: string; amount: number; color: string; always?: boolean; strong?: boolean }) {
+/** One amount on a room card: short label on the left, the amount on the right. */
+function CardLine({ label, amount, always, strong, green }: { label: string; amount: number; always?: boolean; strong?: boolean; green?: boolean }) {
   if (!always && Math.abs(amount) < 0.005) return null;
   return (
-    <div className={`flex items-baseline justify-between gap-2 ${strong ? "text-[12.5px] font-semibold" : "text-[11.5px]"}`}>
-      <span className="truncate text-[#5f5544]">{label}</span>
-      <span className="shrink-0 tabular-nums" style={{ color }}>
-        {money(amount)}
-      </span>
+    <div className={`flex items-baseline justify-between gap-2 ${strong ? "text-[12.5px] font-semibold text-[#241d12]" : "text-[11.5px]"}`}>
+      <span className={`truncate ${strong ? "" : "text-[#7a6f5c]"}`}>{label}</span>
+      <span className={`shrink-0 tabular-nums ${green ? "font-medium text-[#1f6d33]" : strong ? "" : "text-[#3a3226]"}`}>{money(amount)}</span>
     </div>
   );
 }
-
-const ST_HEAD: Record<RoomSt, string> = {
-  O: "bg-[#2443c2] text-white",
-  D: "bg-[#12b3c4] text-white",
-  V: "bg-[#e9f6ec] text-[#178a36]",
-  N: "bg-[#c1272d] text-white",
-  B: "bg-[#161616] text-white",
-};
 
 /** One room as a card, like the board in CHECKIN: a room in house shows its guest and bill on the card itself. */
 function RoomCard({ tile, selected, onOpen }: { tile: Tile; selected: boolean; onOpen: () => void }) {
@@ -756,51 +747,58 @@ function RoomCard({ tile, selected, onOpen }: { tile: Tile; selected: boolean; o
   return (
     <button
       onClick={onOpen}
-      className={`flex flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/10 active:opacity-90 ${selected ? "outline outline-2 outline-offset-2 outline-[#e39a1b]" : ""}`}
+      className={`flex flex-col overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/[0.07] active:bg-[#fbf7ee] ${selected ? "outline outline-2 outline-offset-2 outline-[#e39a1b]" : ""}`}
     >
-      <div className={`flex items-baseline justify-between gap-2 px-3 py-2 ${ST_HEAD[tile.st]}`}>
-        <span className="text-[21px] font-semibold leading-none tabular-nums">{tile.room || "—"}</span>
-        <span className="truncate text-[10.5px] font-semibold uppercase tracking-wide opacity-90">{ST_NAME[tile.st]}</span>
+      <div className={`flex items-center justify-between gap-2 px-3 py-2 ${ST_SOFT[tile.st]}`}>
+        <span className="text-[19px] font-semibold leading-none tabular-nums">{tile.room || "—"}</span>
+        <span className="flex min-w-0 items-center gap-1.5 text-[9.5px] font-semibold uppercase tracking-[0.08em]">
+          <span className="h-1.5 w-1.5 shrink-0 rounded-full bg-current" aria-hidden />
+          <span className="truncate">{ST_NAME[tile.st]}</span>
+        </span>
       </div>
       {!r && (
-        <div className="grid min-h-[52px] flex-1 place-items-center px-3 py-3 text-[12px] text-[#8a7f6b]">
+        <div className="grid min-h-[48px] flex-1 place-items-center px-3 py-3 text-[11.5px] text-[#8a7f6b]">
           {tile.st === "V" ? "Ready" : tile.st === "N" ? "Housekeeping" : "Not for sale"}
         </div>
       )}
       {r && (
-        <div className="flex flex-1 flex-col px-3 pb-2.5 pt-2">
-          <div className="line-clamp-2 break-words text-[13px] font-semibold leading-snug text-[#241d12]">{r.name || "—"}</div>
-          <div className={`mt-0.5 truncate text-[11.5px] ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
-          <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">
-            {r.plan ? `${r.plan} · ` : ""}Pax {paxText(r.adults, r.children)}
+        <>
+          <div className="flex flex-1 flex-col px-3 pb-2.5 pt-2.5">
+            <div className="line-clamp-2 break-words text-[13px] font-semibold leading-snug text-[#241d12]">{r.name || "—"}</div>
+            <div className={`mt-0.5 truncate text-[11.5px] ${r.ref === "Direct" ? "text-[#8a7f6b]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
+            <div className="mt-0.5 truncate text-[11.5px] text-[#8a7f6b]">
+              {r.plan ? `${r.plan} · ` : ""}Pax {paxText(r.adults, r.children)}
+            </div>
+            {r.arr && <div className="mt-0.5 truncate text-[11.5px] tabular-nums text-[#8a7f6b]">Arr. {noYear(r.arr)}</div>}
+            {c ? (
+              <>
+                <div className="mt-2 space-y-0.5 border-t border-black/[0.07] pt-2">
+                  <CardLine label="Room" amount={c.room} always />
+                  <CardLine label="F & B" amount={c.fb} />
+                  <CardLine label="Laundry" amount={c.laundry} />
+                  <CardLine label="Tel." amount={c.phone} />
+                  <CardLine label="Misc." amount={c.misc} />
+                  <CardLine label="Paid out" amount={c.paidOut} />
+                  <CardLine label="Taxes" amount={c.taxes} />
+                </div>
+                <div className="mt-1.5 space-y-0.5 border-t border-black/[0.07] pt-1.5">
+                  <CardLine label="Total" amount={c.total} always strong />
+                  <CardLine label="Transfer" amount={c.transfer} />
+                  <CardLine label="Advance" amount={-r.adv} green />
+                </div>
+                {c.today && <div className="mt-1.5 text-[10.5px] leading-snug text-[#8a7f6b]">Today&apos;s rent{r.gst !== null ? " + GST" : ""}, not posted yet</div>}
+              </>
+            ) : (
+              <div className="mt-2 border-t border-black/[0.07] pt-2 text-[11px] text-[#8a7f6b]">Bill not sent yet</div>
+            )}
           </div>
-          {r.arr && <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">Arr. {r.arr}</div>}
-          {c ? (
-            <>
-              <div className="mt-1.5 space-y-0.5 border-t border-black/10 pt-1.5">
-                <CardLine label="Room" amount={c.room} color="#2f5fd0" always />
-                <CardLine label="F & B" amount={c.fb} color="#c97712" />
-                <CardLine label="Laundry" amount={c.laundry} color="#0e8f87" />
-                <CardLine label="Tel." amount={c.phone} color="#8a55c9" />
-                <CardLine label="Misc." amount={c.misc} color="#c0528a" />
-                <CardLine label="Paid out" amount={c.paidOut} color="#7a6f5c" />
-                <CardLine label="Taxes" amount={c.taxes} color="#5b6b7d" />
-              </div>
-              <div className="mt-1 space-y-0.5 border-t border-black/10 pt-1">
-                <CardLine label="Total" amount={c.total} color="#241d12" always strong />
-                <CardLine label="Transfer" amount={c.transfer} color="#4a4fc4" />
-                <CardLine label="Advance" amount={-r.adv} color="#2f8a44" />
-              </div>
-              <div className={`mt-auto flex items-baseline justify-between gap-2 rounded-lg px-2 py-1.5 ${c.balance > 0.005 ? "bg-[#fdeceb] text-[#a11d22]" : "bg-[#e8f5ea] text-[#1f6d33]"}`} style={{ marginTop: 6 }}>
-                <span className="text-[10.5px] font-semibold uppercase tracking-wide">Balance</span>
-                <span className="text-[13.5px] font-semibold tabular-nums">{money(c.balance)}</span>
-              </div>
-              {c.today && <div className="mt-1 text-[10.5px] leading-snug text-[#8a7f6b]">Today&apos;s rent{r.gst !== null ? " + GST" : ""}, not posted yet</div>}
-            </>
-          ) : (
-            <div className="mt-1.5 border-t border-black/10 pt-1.5 text-[11px] text-[#8a7f6b]">Bill not sent yet</div>
+          {c && (
+            <div className="flex items-baseline justify-between gap-2 border-t border-black/[0.07] bg-[#faf6ee] px-3 py-2">
+              <span className="text-[9.5px] font-semibold uppercase tracking-[0.08em] text-[#8a7f6b]">Balance</span>
+              <span className={`text-[13.5px] font-semibold tabular-nums ${c.balance > 0.005 ? "text-[#a11d22]" : "text-[#1f6d33]"}`}>{money(c.balance)}</span>
+            </div>
           )}
-        </div>
+        </>
       )}
     </button>
   );
@@ -830,7 +828,7 @@ function RoomDetail({ tile, onClose }: { tile: Tile; onClose: () => void }) {
     <div className="fixed inset-x-0 bottom-0 z-30 max-h-[78vh] overflow-y-auto rounded-t-3xl bg-white px-4 pb-[calc(env(safe-area-inset-bottom)+18px)] pt-3 text-[#241d12] shadow-[0_-8px_30px_rgba(0,0,0,0.25)]">
       <div className="mx-auto max-w-xl">
         <div className="flex items-center gap-3">
-          <div className={`grid h-11 min-w-12 shrink-0 place-items-center rounded-xl px-2 text-[16px] font-semibold tabular-nums ${ST_TILE[tile.st]}`}>{tile.room || "—"}</div>
+          <div className={`grid h-11 min-w-12 shrink-0 place-items-center rounded-xl px-2 text-[16px] font-semibold tabular-nums ${ST_SOFT[tile.st]}`}>{tile.room || "—"}</div>
           <div className="min-w-0 flex-1">
             <div className="truncate text-[15.5px] font-semibold leading-snug">{r ? r.name || "—" : ST_NAME[tile.st]}</div>
             <div className="truncate text-[12px] text-[#7a6f5c]">
@@ -977,12 +975,14 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
       <div className={`flex-1 overflow-y-auto px-4 ${sel ? "pb-[62vh]" : "pb-[calc(env(safe-area-inset-bottom)+24px)]"}`}>
         <div className="mx-auto max-w-3xl">
           {cats.map((c) => (
-            <section key={c.name || "-"} className="mt-4">
-              <div className="mb-2 flex items-baseline justify-between">
-                <h3 className="text-[12px] font-semibold uppercase tracking-[0.12em] text-[#6e6350]">{c.name || "Other rooms"}</h3>
-                <span className="text-[11.5px] text-[#8a7f6b]">{c.tiles.length} rooms</span>
+            <section key={c.name || "-"}>
+              <div className="mb-2 mt-5 flex items-baseline justify-between gap-3 px-1">
+                <h3 className="truncate text-[11px] font-semibold uppercase tracking-[0.14em] text-[#5c5242]">{c.name || "Other rooms"}</h3>
+                <span className="shrink-0 text-[11.5px] tabular-nums text-[#8a7f6b]">
+                  {c.tiles.length} {c.tiles.length === 1 ? "room" : "rooms"}
+                </span>
               </div>
-              <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
                 {c.tiles.map((t) => (
                   <RoomCard key={t.room} tile={t} selected={sel?.room === t.room} onOpen={() => openTile(t)} />
                 ))}
