@@ -148,6 +148,14 @@ function niceArr(s: string | undefined) {
   return /^\d{12}$/.test(s) ? `${d} ${s.slice(8, 10)}:${s.slice(10, 12)}` : d;
 }
 
+/** Nights of the stay from the arrival and the departure date ("yyyymmdd..."); null when either is missing. */
+function stayOf(arr: string | undefined, dep: string | undefined) {
+  if (!arr || !dep || !/^\d{8}/.test(arr) || !/^\d{8}/.test(dep)) return null;
+  const d = (s: string) => Date.UTC(Number(s.slice(0, 4)), Number(s.slice(4, 6)) - 1, Number(s.slice(6, 8)));
+  const nights = Math.round((d(dep) - d(arr)) / 86400000);
+  return nights >= 0 && nights < 3660 ? nights : null;
+}
+
 /** The Occupancy List lines; undefined when the hotel did not send the list at all. */
 function parseOcc(text: unknown): Occ | undefined {
   if (typeof text !== "string" || !text.startsWith("OS|")) return undefined;
@@ -178,7 +186,7 @@ function parseOcc(text: unknown): Occ | undefined {
       free = free ?? [];
     } else if (p[0] === "O" && p[1] === "#") {
       if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
-    } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null, stay: p.length >= 34 && p[30] !== "" ? n(p[30]) : null, coPlan: (p[31] ?? "").trim(), billTo: (p[32] ?? "").trim(), hasFolio: p[33] === "1" });
+    } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null, stay: p.length >= 34 && p[30] !== "" ? n(p[30]) : stayOf(p[10], p[17]), coPlan: (p[31] ?? "").trim(), billTo: (p[32] ?? "").trim(), hasFolio: p[33] === "1" });
   }
   return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio };
 }
@@ -851,12 +859,26 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
   const [sel, setSel] = useState<Tile | null>(null);
   const due = occ.rooms.reduce((a, r) => a + (billOf(r)?.balance ?? 0), 0);
   const anySum = occ.rooms.some((r) => r.sum);
+  // a room in house opens its folio (as in the Occupancy list); the phone's own Back button closes the folio first
+  const [fol, setFol] = useState<OccRow | null>(null);
+  const folRef = useRef<OccRow | null>(null);
+  folRef.current = fol;
+  const openTile = (t: Tile) => {
+    if (t.row) {
+      history.pushState({ folio: 1 }, "");
+      setSel(null);
+      setFol(t.row);
+    } else setSel(t);
+  };
   // the phone's own Back button closes the screen instead of leaving the app
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     history.pushState({ rs: 1 }, "");
-    const onPop = () => close.current();
+    const onPop = () => {
+      if (folRef.current) setFol(null);
+      else close.current();
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -900,14 +922,14 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
               </div>
               <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
                 {c.tiles.map((t) => (
-                  <RoomCard key={t.room} tile={t} selected={sel?.room === t.room} onOpen={() => setSel(t)} />
+                  <RoomCard key={t.room} tile={t} selected={sel?.room === t.room} onOpen={() => openTile(t)} />
                 ))}
               </div>
             </section>
           ))}
           <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
-            Bill = charges posted to the room so far; today&apos;s room rent is added at the Night Audit. A room that arrived today shows today&apos;s rent and GST. Tap a card
-            for departure and tariff.
+            Bill = charges posted to the room so far; today&apos;s room rent is added at the Night Audit. A room that arrived today shows today&apos;s rent and GST. Tap a room
+            in house for its folio.
             <br />
             Same rooms and colours as Room Status (F2) in CHECKIN, as of the time shown above.
           </p>
@@ -915,6 +937,7 @@ function RoomSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hote
       </div>
 
       {sel && <RoomDetail tile={sel} onClose={() => setSel(null)} />}
+      {fol && <FolioSheet r={fol} lines={occ.folio?.[fol.room.trim()]} asof={asof} />}
     </div>
   );
 }
@@ -1229,7 +1252,9 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
   const day = (d: string) => (d ? `${d.slice(6, 8)}/${d.slice(4, 6)}` : "");
   // expected check-out: the date from the nights given at check-in; on the 24-hour plan the time is the arrival time
   const arrTime = r.arr.includes(" ") ? r.arr.split(" ")[1] : "";
-  const out = r.dep ? `${r.dep}${/24/.test(r.coPlan ?? "") && arrTime ? ` ${arrTime}` : ""}` : "";
+  const co = r.coPlan ?? "";
+  const outTime = /^\d\d:\d\d/.test(co) ? co.slice(0, 5) : /24/.test(co) ? arrTime : "";
+  const out = r.dep ? `${r.dep}${outTime ? ` ${outTime}` : ""}` : "";
   return (
     <div className="fixed inset-0 z-30 flex flex-col bg-[#f6f2ea] text-[#241d12]">
       <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
@@ -1254,10 +1279,12 @@ function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefi
             <FolioFact label="Ref." value={r.ref} gold={r.ref !== "Direct"} />
             <FolioFact label="Regd. no. · Pax" value={`${r.regd || "—"} · ${paxText(r.adults, r.children)}`} />
             <FolioFact label="Plan" value={r.plan} />
-            <FolioFact label="C.O. plan" value={r.coPlan ?? ""} />
+            <FolioFact label="C.O. plan" value={co ? (/^\d\d:\d\d/.test(co) ? `${co.slice(0, 5)} check out` : co) : "sent by the newer CHECKIN"} />
             <FolioFact label="Check in" value={r.arr} />
             <FolioFact label="Nights" value={r.stay === null || r.stay === undefined ? "" : String(r.stay)} />
-            <FolioFact label="Expected check out" value={out} wide />
+            <FolioFact label="Expected check out" value={out} />
+            <FolioFact label="Net tariff / night" value={money(r.net)} />
+            {r.cat ? <FolioFact label="Room type" value={r.cat} wide /> : null}
           </div>
 
           {r.hasFolio ? (
