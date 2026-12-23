@@ -32,7 +32,8 @@ const MINE_MS = 24 * 60 * 60 * 1000;
 
 type Named = { c: string; n: string };
 type Item = { o: string; c: string; n: string; r: number; g: string; s: string };
-type Room = { no: string; name: string; pax: string };
+/** amt / kots: the room's running order (KOTs not billed yet) as the hotel sends it; 0 when none or when its program is older. */
+type Room = { no: string; name: string; pax: string; amt: number; kots: number };
 /**
  * f = what the outlet's KOT screen allows: R room, T table, P asks persons at a table, Q persons compulsory, B table bill from the phone,
  * S bill settlement from the phone, X transaction id + RRN compulsory in a settlement, A a settlement may be a part payment,
@@ -112,6 +113,11 @@ type Rec = {
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
+/** A room with KOTs that are not billed yet. */
+function roomRuns(r: Room): boolean {
+  return r.amt > 0 || r.kots > 0;
+}
+
 function payLabel(p: Pay): string {
   return p.k === "3" ? `Card ${p.n}` : p.k === "7" ? `e-Wallet ${p.n}` : p.k === "2" ? "Cheque / DD" : p.n;
 }
@@ -214,7 +220,7 @@ function toMenu(raw: unknown): Menu {
       })
       .filter((x) => x.o && x.c),
     rooms: rowsOf(s.rooms)
-      .map((e) => ({ no: str(e[0]), name: str(e[1]), pax: str(e[2]) }))
+      .map((e) => ({ no: str(e[0]), name: str(e[1]), pax: str(e[2]), amt: Math.max(0, Number(e[3]) || 0), kots: Math.max(0, Number(e[4]) || 0) }))
       .filter((x) => x.no),
   };
 }
@@ -1462,16 +1468,33 @@ export default function KotStaffApp({ code }: { code: string }) {
                       setNotice("");
                       go("items");
                     }}
-                    className={`min-w-0 rounded-xl bg-white px-2 py-2.5 text-left shadow-sm ring-1 ring-black/10 active:bg-[#fbf3e0] ${
-                      room === r.no ? "outline outline-2 outline-[#e39a1b]" : ""
-                    }`}
+                    className={`flex min-w-0 flex-col rounded-xl px-2 py-2.5 text-left shadow-sm ring-1 ${
+                      roomRuns(r) ? "bg-[#fff1d1] ring-[#e9b44c] active:bg-[#fbe5b0]" : "bg-white ring-black/10 active:bg-[#fbf3e0]"
+                    } ${room === r.no ? "outline outline-2 outline-[#e39a1b]" : ""}`}
                   >
-                    <div className="text-[23px] font-bold leading-none">{r.no}</div>
+                    <div className="flex items-start justify-between gap-1">
+                      <span className="text-[23px] font-bold leading-none">{r.no}</span>
+                      {roomRuns(r) && <span aria-hidden className="mt-1 h-2.5 w-2.5 shrink-0 rounded-full bg-[#e08a1a]" />}
+                    </div>
                     <div className="mt-1.5 line-clamp-2 min-h-[28px] break-words text-[11.5px] leading-[14px] text-[#5f5544]">{r.name || "-"}</div>
                     <div className="mt-0.5 text-[11px] text-[#8a7f6b]">{r.pax ? `Pax ${r.pax}` : "\u00a0"}</div>
+                    {roomRuns(r) && (
+                      <div className="mt-1.5 border-t border-[#e9c46a] pt-1.5">
+                        <div className="text-[9.5px] font-semibold uppercase tracking-[0.06em] text-[#9a5b00]">Running</div>
+                        <div className="whitespace-nowrap text-[12.5px] font-bold tabular-nums leading-tight text-[#7a4300]">
+                          {r.amt > 0 ? `Rs ${Math.round(r.amt).toLocaleString("en-IN")}` : "order"}
+                        </div>
+                      </div>
+                    )}
                   </button>
                 ))}
               </div>
+            )}
+            {rooms.some(roomRuns) && (
+              <p className="mt-3 flex items-start gap-1.5 text-[12px] leading-snug text-[#5f5544]">
+                <span aria-hidden className="mt-[3px] h-2.5 w-2.5 shrink-0 rounded-full bg-[#e08a1a]" />
+                <span>Running order: KOTs of the room with no bill yet. The amount is an estimate, before the bill is made.</span>
+              </p>
             )}
             {rooms.length > MAX_ROOM_TILES && (
               <p className="mt-3 text-center text-[13px] text-[#7a6f5c]">
@@ -1499,7 +1522,9 @@ export default function KotStaffApp({ code }: { code: string }) {
             <button type="button" onClick={() => go("room")} className="flex w-full items-center gap-2 rounded-xl bg-[#fff6e3] px-3 py-2 text-left active:bg-[#fbecc9]">
               <span className="text-[17px] font-bold">{whereNow}</span>
               <span className="min-w-0 flex-1 truncate text-[13px] text-[#7a5410]">
-                {tblMode ? `${curOutletRec?.n || curOutlet}${tblRec?.st === 1 ? " · running" : ""}` : roomRec?.name}
+                {tblMode
+                  ? `${curOutletRec?.n || curOutlet}${tblRec?.st === 1 ? " · running" : ""}`
+                  : `${roomRec?.name ?? ""}${roomRec && roomRuns(roomRec) ? ` · running${roomRec.amt > 0 ? ` Rs ${Math.round(roomRec.amt).toLocaleString("en-IN")}` : ""}` : ""}`}
               </span>
               <span className="shrink-0 text-[12.5px] font-medium text-[#8a5a0a] underline">Change</span>
             </button>
