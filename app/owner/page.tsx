@@ -1163,64 +1163,86 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
             </div>
           </div>
         </div>
-        <div className="mx-auto mt-3 grid max-w-xl grid-cols-3 gap-2 text-center">
-          <div className="rounded-xl bg-white/10 px-2 py-2">
-            <div className="text-[18px] font-semibold leading-none tabular-nums">{occ.rooms.length}</div>
-            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">Rooms</div>
+        <div className="mx-auto mt-3 max-w-xl overflow-hidden rounded-2xl bg-white/[0.06] ring-1 ring-white/10">
+          <div className="grid grid-cols-[1fr_1fr_1.5fr] py-3 text-center">
+            <div className="min-w-0 px-1">
+              <div className="text-[21px] font-semibold leading-none tabular-nums">{occ.rooms.length}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">{occ.rooms.length === 1 ? "Room in house" : "Rooms in house"}</div>
+            </div>
+            <div className="min-w-0 border-l border-white/10 px-1">
+              <div className="text-[21px] font-semibold leading-none tabular-nums">{occ.adults + occ.children}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">{occ.children ? `Pax · ${occ.children} ch` : "Pax"}</div>
+            </div>
+            <div className="min-w-0 border-l border-white/10 px-1">
+              <div className="text-[21px] font-semibold leading-none tabular-nums text-[#f3c063]">₹{money(total, 0)}</div>
+              <div className="mt-1.5 truncate text-[10px] font-medium text-white/65">Net tariff / night</div>
+            </div>
           </div>
-          <div className="rounded-xl bg-white/10 px-2 py-2">
-            <div className="text-[18px] font-semibold leading-none tabular-nums">{occ.adults + occ.children}</div>
-            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">{occ.children ? `Pax (${occ.children} ch)` : "Pax"}</div>
-          </div>
-          <div className="rounded-xl bg-white/10 px-2 py-2">
-            <div className="text-[18px] font-semibold leading-none tabular-nums">{money(total, 0)}</div>
-            <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">Net tariff ₹</div>
-          </div>
+          {(anyGst || advTotal !== 0) && (
+            <div className="grid grid-cols-2 border-t border-white/10 text-[11.5px]">
+              <div className="flex items-baseline justify-between gap-2 px-3 py-2">
+                <span className="text-white/60">GST / night</span>
+                <span className="font-semibold tabular-nums text-white">{anyGst ? `₹${money(gstTotal, 0)}` : "—"}</span>
+              </div>
+              <div className="flex items-baseline justify-between gap-2 border-l border-white/10 px-3 py-2">
+                <span className="text-white/60">Advance</span>
+                <span className="font-semibold tabular-nums text-[#7fdc9a]">₹{money(advTotal, 0)}</span>
+              </div>
+            </div>
+          )}
         </div>
-        {(anyGst || advTotal !== 0) && (
-          <div className="mx-auto mt-2 grid max-w-xl grid-cols-2 gap-2 text-center">
-            <div className="rounded-xl bg-white/10 px-2 py-2">
-              <div className="text-[16px] font-semibold leading-none tabular-nums">{anyGst ? money(gstTotal, 0) : "—"}</div>
-              <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">GST ₹ (per night)</div>
-            </div>
-            <div className="rounded-xl bg-white/10 px-2 py-2">
-              <div className="text-[16px] font-semibold leading-none tabular-nums">{money(advTotal, 0)}</div>
-              <div className="mt-1 text-[10.5px] uppercase tracking-wide text-white/60">Advance ₹</div>
-            </div>
-          </div>
-        )}
       </div>
 
       <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
         <div className="mx-auto max-w-xl">
           {!occ.rooms.length && <p className="mt-10 text-center text-sm text-[#7a6f5c]">No rooms occupied.</p>}
-          <ul className="mt-3 space-y-2">
+          <ul className="mt-3 space-y-2.5">
             {occ.rooms.map((r) => (
               <li key={`${r.room}-${r.regd}`}>
-               <button type="button" onClick={() => openFolio(r)} aria-label={`Folio of room ${r.room.trim()}`} className="flex w-full gap-3 rounded-2xl bg-white px-3.5 py-3 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ee]">
-                <div className="grid h-11 w-12 shrink-0 place-items-center rounded-xl bg-[#fbf3e2] text-[15px] font-semibold tabular-nums text-[#7a5410]">{r.room.trim() || "—"}</div>
-                <div className="min-w-0 flex-1">
-                  <div className="flex items-baseline justify-between gap-3">
-                    <span className="min-w-0 break-words text-[14.5px] font-medium leading-snug">{r.name || "—"}</span>
-                    <span className="shrink-0 text-[14.5px] font-semibold tabular-nums">{money(r.net)}</span>
+                <button
+                  type="button"
+                  onClick={() => openFolio(r)}
+                  aria-label={`Folio of room ${r.room.trim()}`}
+                  className="block w-full overflow-hidden rounded-2xl bg-white text-left shadow-sm ring-1 ring-black/[0.07] active:bg-[#fbf7ee]"
+                >
+                  <div className="flex items-start gap-3 px-3.5 pt-3">
+                    <div className="grid h-11 min-w-12 shrink-0 place-items-center rounded-xl bg-[#1c1710] px-1.5 text-[15px] font-semibold tabular-nums text-[#f3c063]">{r.room.trim() || "—"}</div>
+                    <div className="min-w-0 flex-1">
+                      <div className="break-words text-[14.5px] font-semibold leading-snug">{r.name || "—"}</div>
+                      <div className={`mt-0.5 break-words text-[12px] leading-snug ${r.ref === "Direct" ? "text-[#8a7f6b]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
+                    </div>
+                    <div className="shrink-0 text-right">
+                      <div className="text-[15px] font-semibold leading-snug tabular-nums">{money(r.net)}</div>
+                      <div className="mt-0.5 text-[10.5px] text-[#8a7f6b]">{r.disc > 0 ? (r.less ? `after ${r.disc}% disc.` : `less ${r.disc}% disc.`) : "per night"}</div>
+                    </div>
                   </div>
-                  <div className="mt-0.5 flex items-baseline justify-between gap-3 text-[12px] text-[#7a6f5c]">
-                    <span className="truncate">
-                      Regd. {r.regd || "—"} · Pax {paxText(r.adults, r.children)}
-                      {r.plan ? ` · Plan ${r.plan}` : ""}
-                    </span>
-                    {r.disc > 0 && <span className="shrink-0">{r.less ? `after ${r.disc}% disc.` : `less ${r.disc}% disc.`}</span>}
+                  <div className="mx-3.5 mt-2.5 flex flex-wrap gap-x-3.5 gap-y-1.5 border-t border-black/[0.07] py-2.5">
+                    <OccMeta label="Regd." value={r.regd || "—"} />
+                    <OccMeta label="Pax" value={paxText(r.adults, r.children)} />
+                    {r.plan ? <OccMeta label="Plan" value={r.plan} /> : null}
+                    {r.arr ? <OccMeta label="Arrival" value={noYear(r.arr)} /> : null}
+                    {r.dep ? <OccMeta label="Departure" value={`${noYear(r.dep)}${r.st === "D" ? " · today" : ""}`} mark={r.st === "D"} /> : null}
                   </div>
                   {(r.gst !== null || r.adv !== 0) && (
-                    <div className="mt-0.5 flex items-baseline justify-between gap-3 text-[12px] text-[#7a6f5c]">
-                      <span className="truncate">{r.gst !== null ? `GST ${money(r.gst)}${r.gstEst ? " (est.)" : ""}` : ""}</span>
-                      {r.adv !== 0 && <span className="shrink-0 font-medium text-[#2f6b3a]">Advance {money(r.adv)}</span>}
+                    <div className="flex items-baseline justify-between gap-3 bg-[#faf6ee] px-3.5 py-2 text-[12px]">
+                      <span className="min-w-0 truncate text-[#6e6350]">
+                        {r.gst !== null ? (
+                          <>
+                            GST <span className="font-semibold tabular-nums text-[#241d12]">{money(r.gst)}</span>
+                            {r.gstEst ? " (est.)" : ""}
+                          </>
+                        ) : (
+                          ""
+                        )}
+                      </span>
+                      {r.adv !== 0 && (
+                        <span className="shrink-0 text-[#1f6d33]">
+                          Advance <span className="font-semibold tabular-nums">{money(r.adv)}</span>
+                        </span>
+                      )}
                     </div>
                   )}
-                  {r.arr && <div className="mt-0.5 truncate text-[12px] text-[#7a6f5c]">Arrival: {r.arr}</div>}
-                  <div className={`mt-1 break-words text-[12.5px] leading-snug ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>Ref.: {r.ref}</div>
-                </div>
-               </button>
+                </button>
               </li>
             ))}
           </ul>
@@ -1248,6 +1270,21 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
         </div>
       </div>
       {sel && <FolioSheet r={sel} lines={occ.folio?.[sel.room.trim()]} asof={asof} />}
+    </div>
+  );
+}
+
+/** "21/12/26 18:20" -> "21/12 18:20": the list has no room for the year (the folio shows it). */
+function noYear(s: string) {
+  return s.replace(/^(\d\d\/\d\d)\/\d\d(?:\d\d)?/, "$1");
+}
+
+/** One small label with its value, on a room of the Occupancy list. */
+function OccMeta({ label, value, mark }: { label: string; value: string; mark?: boolean }) {
+  return (
+    <div className="min-w-0">
+      <div className={`text-[9.5px] font-semibold uppercase tracking-[0.08em] ${mark ? "text-[#0e8f9d]" : "text-[#9a8f7b]"}`}>{label}</div>
+      <div className={`mt-0.5 whitespace-nowrap text-[12.5px] leading-snug tabular-nums ${mark ? "font-semibold text-[#0b7783]" : "font-medium text-[#3a3226]"}`}>{value}</div>
     </div>
   );
 }
