@@ -22,5 +22,17 @@
         "62:1C:89:14:74:DF:2D:DA:DF:8D:A7:5B:AE:47:E3:47:98:86:70:B6:75:B2:7E:4C:D7:8E:6F:60:5E:23:C9:C9"
       ]
     }
+  },
+  {
+    "relation": [
+      "delegate_permission/common.handle_all_urls"
+    ],
+    "target": {
+      "namespace": "android_app",
+      "package_name": "in.co.checkin.owner",
+      "sha256_cert_fingerprints": [
+        "62:1C:89:14:74:DF:2D:DA:DF:8D:A7:5B:AE:47:E3:47:98:86:70:B6:75:B2:7E:4C:D7:8E:6F:60:5E:23:C9:C9"
+      ]
+    }
   }
 ]
