@@ -48,10 +48,11 @@ const LS_DATA = "ckowner.data.v1.";
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
 type Charges = { room: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; total: number; transfer: number; upto: string; nights: number; balance: number };
-type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string; plan: string; gst: number | null; gstEst: boolean; adv: number; cat?: string; st?: "O" | "D"; dep?: string; sum?: Charges | null };
+type OccRow = { room: string; regd: string; name: string; adults: number; children: number; ref: string; net: number; disc: number; less: boolean; arr: string; plan: string; gst: number | null; gstEst: boolean; adv: number; cat?: string; st?: "O" | "D"; dep?: string; sum?: Charges | null; stay?: number | null; coPlan?: string; billTo?: string; hasFolio?: boolean };
+type FolioLine = { date: string; vno: string; text: string; dr: number; cr: number };
 type FreeRoom = { room: string; cat: string; st: "V" | "N" | "B" };
 type SaleRow = { out: boolean; room: string; regd: string; name: string; pax: string; ref: string; plan: string; inv: string; roomAmt: number; planAmt: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; round: number; total: number };
-type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]> };
+type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]>; folio?: Record<string, FolioLine[]> };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
@@ -155,9 +156,14 @@ function parseOcc(text: unknown): Occ | undefined {
   let cats: string[] | undefined;
   let free: FreeRoom[] | undefined;
   let sales: Record<string, SaleRow[]> | undefined;
+  let folio: Record<string, FolioLine[]> | undefined;
   for (const line of text.split("\n")) {
     const p = line.split("|");
-    if (p[0] === "O" && p[1] === "#SD") {
+    if (p[0] === "O" && p[1] === "#F") {
+      // one line of a room's folio: date, voucher no., particulars, charges, credit (tab-separated)
+      const f = (p[3] ?? "").split("\t");
+      if (p[2] && f.length >= 5) ((folio = folio ?? {})[p[2]] = folio[p[2]] ?? []).push({ date: /^\d{8}$/.test(f[0]) ? f[0] : "", vno: f[1].trim(), text: f[2], dr: n(f[3]), cr: n(f[4]) });
+    } else if (p[0] === "O" && p[1] === "#SD") {
       sales = sales ?? {};
       for (const d of (p[2] ?? "").split(";")) if (/^\d{8}$/.test(d)) sales[d] = sales[d] ?? [];
     } else if (p[0] === "O" && p[1] === "#S") {
@@ -172,9 +178,9 @@ function parseOcc(text: unknown): Occ | undefined {
       free = free ?? [];
     } else if (p[0] === "O" && p[1] === "#") {
       if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
-    } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null });
+    } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null, stay: p.length >= 34 && p[30] !== "" ? n(p[30]) : null, coPlan: (p[31] ?? "").trim(), billTo: (p[32] ?? "").trim(), hasFolio: p[33] === "1" });
   }
-  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales };
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio };
 }
 
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
@@ -1065,12 +1071,23 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
   const anyGst = occ.rooms.some((r) => r.gst !== null);
   const gstTotal = occ.rooms.reduce((a, r) => a + (r.gst ?? 0), 0);
   const advTotal = occ.rooms.reduce((a, r) => a + r.adv, 0);
+  // a room that is tapped opens its folio; the phone's own Back button closes the folio first, then the list
+  const [sel, setSel] = useState<OccRow | null>(null);
+  const selRef = useRef<OccRow | null>(null);
+  selRef.current = sel;
+  const openFolio = (r: OccRow) => {
+    history.pushState({ folio: 1 }, "");
+    setSel(r);
+  };
   // the phone's own Back button closes the list instead of leaving the app
   const close = useRef(onClose);
   close.current = onClose;
   useEffect(() => {
     history.pushState({ occ: 1 }, "");
-    const onPop = () => close.current();
+    const onPop = () => {
+      if (selRef.current) setSel(null);
+      else close.current();
+    };
     window.addEventListener("popstate", onPop);
     return () => window.removeEventListener("popstate", onPop);
   }, []);
@@ -1123,7 +1140,8 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
           {!occ.rooms.length && <p className="mt-10 text-center text-sm text-[#7a6f5c]">No rooms occupied.</p>}
           <ul className="mt-3 space-y-2">
             {occ.rooms.map((r) => (
-              <li key={`${r.room}-${r.regd}`} className="flex gap-3 rounded-2xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-black/5">
+              <li key={`${r.room}-${r.regd}`}>
+               <button type="button" onClick={() => openFolio(r)} aria-label={`Folio of room ${r.room.trim()}`} className="flex w-full gap-3 rounded-2xl bg-white px-3.5 py-3 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ee]">
                 <div className="grid h-11 w-12 shrink-0 place-items-center rounded-xl bg-[#fbf3e2] text-[15px] font-semibold tabular-nums text-[#7a5410]">{r.room.trim() || "—"}</div>
                 <div className="min-w-0 flex-1">
                   <div className="flex items-baseline justify-between gap-3">
@@ -1146,6 +1164,7 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
                   {r.arr && <div className="mt-0.5 truncate text-[12px] text-[#7a6f5c]">Arrival: {r.arr}</div>}
                   <div className={`mt-1 break-words text-[12.5px] leading-snug ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>Ref.: {r.ref}</div>
                 </div>
+               </button>
               </li>
             ))}
           </ul>
@@ -1167,9 +1186,164 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
                 </>
               )}
               <br />
-              Same rooms as the Occupancy List in CHECKIN, as of the time shown above.
+              Same rooms as the Occupancy List in CHECKIN, as of the time shown above. Tap a room for its folio.
             </p>
           )}
+        </div>
+      </div>
+      {sel && <FolioSheet r={sel} lines={occ.folio?.[sel.room.trim()]} asof={asof} />}
+    </div>
+  );
+}
+
+/** One fact in the folio's header box. */
+function FolioFact({ label, value, wide, gold }: { label: string; value: string; wide?: boolean; gold?: boolean }) {
+  return (
+    <div className={wide ? "col-span-2" : ""}>
+      <div className="text-[10.5px] uppercase tracking-wide text-[#8a7f6b]">{label}</div>
+      <div className={`break-words leading-snug ${gold ? "font-medium text-[#8a5a0a]" : ""}`}>{value || "—"}</div>
+    </div>
+  );
+}
+
+/**
+ * The folio of a room in house, like the detail of a bill in CHECKIN: every posting with its charge or credit and the
+ * running balance. There is no bill number yet (the room is still occupied); the nights are those given at check-in.
+ */
+function FolioSheet({ r, lines, asof }: { r: OccRow; lines: FolioLine[] | undefined; asof: string }) {
+  const c = billOf(r);
+  // a room that arrived today has nothing posted: today's rent and its GST are shown as they will be posted
+  const rows: (FolioLine & { est?: boolean })[] = [...(lines ?? [])];
+  if (r.hasFolio && c?.today && r.sum) {
+    const room = c.room - r.sum.room;
+    const tax = c.taxes - r.sum.taxes;
+    const extra: (FolioLine & { est?: boolean })[] = [];
+    if (Math.abs(room) >= 0.005) extra.push({ date: "", vno: "", text: "Room Charges (today)", dr: room, cr: 0, est: true });
+    if (Math.abs(tax) >= 0.005) extra.push({ date: "", vno: "", text: "GST (today)", dr: tax, cr: 0, est: true });
+    rows.unshift(...extra);
+  }
+  let bal = 0;
+  const shown = rows.map((l) => ({ ...l, bal: (bal += l.dr - l.cr) }));
+  const totDr = rows.reduce((a, l) => a + l.dr, 0);
+  const totCr = rows.reduce((a, l) => a + l.cr, 0);
+  const day = (d: string) => (d ? `${d.slice(6, 8)}/${d.slice(4, 6)}` : "");
+  // expected check-out: the date from the nights given at check-in; on the 24-hour plan the time is the arrival time
+  const arrTime = r.arr.includes(" ") ? r.arr.split(" ")[1] : "";
+  const out = r.dep ? `${r.dep}${/24/.test(r.coPlan ?? "") && arrTime ? ` ${arrTime}` : ""}` : "";
+  return (
+    <div className="fixed inset-0 z-30 flex flex-col bg-[#f6f2ea] text-[#241d12]">
+      <div className="bg-[#1c1710] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-white shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-white/10 active:bg-white/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="grid h-10 min-w-12 shrink-0 place-items-center rounded-xl bg-[#fbf3e2] px-2 text-[15px] font-semibold tabular-nums text-[#7a5410]">{r.room.trim() || "—"}</div>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[16px] font-semibold">{r.name || "—"}</div>
+            <div className="truncate text-[11px] text-white/60">Folio · in house · as of {niceAsOf(asof) || "the last sync"}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-3 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+        <div className="mx-auto max-w-xl">
+          <div className="mt-3 grid grid-cols-2 gap-x-4 gap-y-2 rounded-2xl bg-white px-3.5 py-3 text-[12.5px] shadow-sm ring-1 ring-black/5">
+            {r.billTo ? <FolioFact label="Bill to" value={r.billTo} wide /> : null}
+            <FolioFact label="Ref." value={r.ref} gold={r.ref !== "Direct"} />
+            <FolioFact label="Regd. no. · Pax" value={`${r.regd || "—"} · ${paxText(r.adults, r.children)}`} />
+            <FolioFact label="Plan" value={r.plan} />
+            <FolioFact label="C.O. plan" value={r.coPlan ?? ""} />
+            <FolioFact label="Check in" value={r.arr} />
+            <FolioFact label="Nights" value={r.stay === null || r.stay === undefined ? "" : String(r.stay)} />
+            <FolioFact label="Expected check out" value={out} wide />
+          </div>
+
+          {r.hasFolio ? (
+            <div className="mt-3 overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/5">
+              <table className="w-full table-fixed border-collapse text-[12px] tabular-nums">
+                <colgroup>
+                  <col />
+                  <col className="w-[64px]" />
+                  <col className="w-[64px]" />
+                  <col className="w-[70px]" />
+                </colgroup>
+                <thead>
+                  <tr className="bg-[#1c1710] text-[10.5px] uppercase tracking-wide text-white/80">
+                    <th className="px-2.5 py-2 text-left font-medium">Particulars</th>
+                    <th className="px-1 py-2 text-right font-medium">Charges</th>
+                    <th className="px-1 py-2 text-right font-medium">Credit</th>
+                    <th className="py-2 pl-1 pr-2.5 text-right font-medium">Balance</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {shown.map((l, i) => (
+                    <tr key={i} className="border-t border-black/5 align-top">
+                      <td className="px-2.5 py-1.5">
+                        <div className="break-words text-[12.5px] leading-snug">{l.text}</div>
+                        <div className="text-[10.5px] leading-snug text-[#8a7f6b]">
+                          {l.est ? "not posted yet" : [day(l.date), l.vno ? `#${l.vno}` : ""].filter(Boolean).join(" · ")}
+                        </div>
+                      </td>
+                      <td className="px-1 py-1.5 text-right">{l.dr ? money(l.dr) : ""}</td>
+                      <td className="px-1 py-1.5 text-right text-[#1f6d33]">{l.cr ? money(l.cr) : ""}</td>
+                      <td className="py-1.5 pl-1 pr-2.5 text-right font-medium">{money(l.bal)}</td>
+                    </tr>
+                  ))}
+                  {!shown.length && (
+                    <tr className="border-t border-black/5">
+                      <td colSpan={4} className="px-2.5 py-4 text-center text-[12.5px] text-[#7a6f5c]">
+                        Nothing is posted to this room yet.
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+                {shown.length > 0 && (
+                  <tfoot>
+                    <tr className="border-t-2 border-black/15 bg-[#fbf7ee] font-semibold">
+                      <td className="px-2.5 py-2 text-[12.5px]">Total</td>
+                      <td className="px-1 py-2 text-right">{money(totDr)}</td>
+                      <td className="px-1 py-2 text-right text-[#1f6d33]">{totCr ? money(totCr) : ""}</td>
+                      <td className="py-2 pl-1 pr-2.5 text-right">{money(totDr - totCr)}</td>
+                    </tr>
+                  </tfoot>
+                )}
+              </table>
+            </div>
+          ) : c ? (
+            <div className="mt-3 rounded-2xl bg-white px-3.5 py-3 shadow-sm ring-1 ring-black/5">
+              <ChargeLine label="Room charges" amount={c.room} color="#2f5fd0" always />
+              <ChargeLine label="F & B" amount={c.fb} color="#e08a1a" />
+              <ChargeLine label="Laundry" amount={c.laundry} color="#12a39a" />
+              <ChargeLine label="Telephone" amount={c.phone} color="#8a55c9" />
+              <ChargeLine label="Misc." amount={c.misc} color="#c0528a" />
+              <ChargeLine label="Paid out" amount={c.paidOut} color="#7a6f5c" />
+              <ChargeLine label="Taxes" amount={c.taxes} color="#5b6b7d" />
+              <div className="mt-1 border-t border-black/10 pt-1">
+                <ChargeLine label="Total" amount={c.total} color="#241d12" always strong />
+                <ChargeLine label="Transfer from other bills" amount={c.transfer} color="#4a4fc4" />
+                <ChargeLine label="Advance received" amount={-r.adv} color="#2f8a44" />
+              </div>
+            </div>
+          ) : null}
+
+          {(r.hasFolio || c) && (
+            <div className={`mt-3 flex items-baseline justify-between gap-3 rounded-xl px-3.5 py-2.5 ${(r.hasFolio ? totDr - totCr : c ? c.balance : 0) > 0.005 ? "bg-[#fdeceb] text-[#a11d22]" : "bg-[#e8f5ea] text-[#1f6d33]"}`}>
+              <span className="text-[12.5px] font-semibold uppercase tracking-wide">Balance payable</span>
+              <span className="text-[19px] font-semibold tabular-nums">{money(r.hasFolio ? totDr - totCr : c ? c.balance : 0)}</span>
+            </div>
+          )}
+
+          <p className="mt-3 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+            {!r.hasFolio
+              ? "The line-by-line folio is sent by the newer CHECKIN on the hotel computer; until it is updated the summary is shown."
+              : c?.today
+                ? "Arrived today: today's room rent and its GST are shown as they will be posted at the Night Audit."
+                : "Room rent is posted at the Night Audit, so today's rent is not in this folio yet."}
+            <br />
+            Advance = room advance received and not yet adjusted in a bill.
+          </p>
         </div>
       </div>
     </div>
