@@ -6,20 +6,62 @@
  * the server the list is handed to the next process (lib/kot-push-keep.ts), so a deploy does not silence the alarm.
  */
 
+import { randomBytes } from "crypto";
 import { pushToTokenInfo } from "@/lib/fcm";
 import { keepOn, keepRead, keepWrite } from "@/lib/kot-push-keep";
 import { kotPushDue, kotPushDump, kotPushForAsk, kotPushRestore, kotPushSet, kotPushToken, type KotPush } from "@/lib/kot-relay";
 
 const EVERY_MS = 15_000;
-const g = globalThis as unknown as { __kotPushTimer?: ReturnType<typeof setInterval>; __kotPushBoot?: boolean };
+/**
+ * What became of each notification, so that "why did the alarm not sound" has an answer: r = what Firebase said,
+ * ack = what the phone said (true = it showed it, false = it could not, null = the phone was not heard of).
+ * In memory only, for two hours; the app shows the last one of its own phone (the Status tab).
+ */
+type Sent = { code: string; dev: string; what: string; at: number; r: string; why: string; ack: boolean | null; ackAt: number; err: string };
+export type KotPushLast = Omit<Sent, "code" | "dev"> & { now: number };
+
+const g = globalThis as unknown as {
+  __kotPushTimer?: ReturnType<typeof setInterval>;
+  __kotPushBoot?: boolean;
+  __kotPushSent?: Map<string, Sent>;
+};
+const sent = (g.__kotPushSent ??= new Map<string, Sent>());
+const SENT_KEEP_MS = 2 * 3600_000;
+const SENT_MAX = 400;
 
 // what = "delay alarm" / "guest request" / "test": the log line says what became of it, never to whom it went
 async function send(list: KotPush[], what: string) {
   for (const p of list) {
-    const { r, why } = await pushToTokenInfo(p.token, p.title, p.body, { url: `/kot/${p.code}`, tag: p.tag, icon: "/kot-192.png", alarm: "1" });
+    const now = Date.now();
+    for (const [id, s] of sent) if (now - s.at > SENT_KEEP_MS || sent.size > SENT_MAX) sent.delete(id);
+    const pid = randomBytes(15).toString("base64url"); // 20 letters: the notification's own id, for the phone's answer
+    const rec: Sent = { code: p.code, dev: p.dev, what, at: now, r: "", why: "", ack: null, ackAt: 0, err: "" };
+    sent.set(pid, rec); // before sending: the phone may answer before Firebase does
+    const { r, why } = await pushToTokenInfo(p.token, p.title, p.body, { url: `/kot/${p.code}`, tag: p.tag, icon: "/kot-192.png", alarm: "1", pid });
+    rec.r = r;
+    rec.why = why;
     console.log(`[kot-push] ${what}: ${r}${why ? " (" + why + ")" : ""}`);
     if (r === "gone") kotPushSet(p.code, p.dev, null);
   }
+}
+
+/** The phone's service worker: "I showed that notification" / "I could not" (app/api/kot-ack). */
+export function kotPushAck(pid: string, ok: boolean, err: string) {
+  const rec = sent.get(pid);
+  if (!rec || rec.ack !== null) return;
+  rec.ack = ok;
+  rec.ackAt = Date.now();
+  rec.err = ok ? "" : err.replace(/[^A-Za-z0-9 .:_-]/g, "").slice(0, 60);
+  console.log(`[kot-push] phone: ${ok ? "shown" : "could not show it (" + (rec.err || "no reason given") + ")"}`);
+}
+
+/** The last notification sent to this phone in the last two hours, or null. */
+export function kotPushLast(code: string, dev: string): KotPushLast | null {
+  let last: Sent | null = null;
+  for (const s of sent.values()) if (s.code === code && s.dev === dev && (!last || s.at >= last.at)) last = s;
+  if (!last) return null;
+  const { what, at, r, why, ack, ackAt, err } = last;
+  return { what, at, r, why, ack, ackAt, err, now: Date.now() };
 }
 
 /**

@@ -314,6 +314,9 @@ function newCid(): string {
   return Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 }
 
+/** What became of the last notification sent to this phone: r = Firebase's answer, ack = the phone's own (null = none). */
+type PushLast = { what: string; at: number; r: string; why: string; ack: boolean | null; ackAt: number; err: string; now: number };
+
 function clock(at: number): string {
   return new Date(at).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" });
 }
@@ -412,6 +415,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [push, setPush] = useState<"off" | "on" | "busy" | "blocked" | "none">("off");
   const [pushMsg, setPushMsg] = useState("");
   const [pushInfo, setPushInfo] = useState(""); // what "Send a test notification" answered
+  const [pushLast, setPushLast] = useState<PushLast | null>(null);
   const devRef = useRef(""); // this phone's id (made once, kept on the phone)
   const pushRef = useRef(false); // on: orders carry the phone's id and the server may notify it
   const pushAt = useRef(0);
@@ -586,6 +590,45 @@ export default function KotStaffApp({ code }: { code: string }) {
       setPushMsg("No connection: the test could not be sent.");
     }
   }, [call]);
+
+  /** What became of the last notification the server sent to this phone (shown under the switch). */
+  const pushLastLoad = useCallback(async () => {
+    if (!pushRef.current || !devRef.current) return;
+    try {
+      const r = await call("push", JSON.stringify({ dev: devRef.current, last: true }));
+      const l = r.ok ? (r.j?.last as PushLast | null | undefined) : undefined;
+      if (l === undefined) return;
+      setPushLast(l && typeof l.at === "number" && typeof l.now === "number" ? l : null);
+      if (l) setPushInfo(""); // the result line takes over from "close the app now"
+    } catch {
+      /* asked again when the tab is looked at next */
+    }
+  }, [call]);
+
+  // asked when the Status tab is opened, when the app comes back on the screen, and twice while it is open
+  // (a test takes 10 seconds, the phone's answer a little longer)
+  useEffect(() => {
+    if (view !== "status" || push !== "on" || !skey) return;
+    const ask = () => {
+      if (!document.hidden) void pushLastLoad();
+    };
+    ask();
+    const t = setInterval(ask, 15_000);
+    document.addEventListener("visibilitychange", ask);
+    return () => {
+      clearInterval(t);
+      document.removeEventListener("visibilitychange", ask);
+    };
+  }, [view, push, skey, pushLastLoad]);
+
+  // a newer service worker (it shows the alarm and tells the server so) is fetched now, not at some later visit
+  useEffect(() => {
+    if (push !== "on" || !("serviceWorker" in navigator)) return;
+    navigator.serviceWorker
+      .getRegistration("/")
+      .then((r) => r?.update())
+      .catch(() => {});
+  }, [push]);
 
   const pushOff = useCallback(async () => {
     const was = pushRef.current;
@@ -3203,6 +3246,49 @@ export default function KotStaffApp({ code }: { code: string }) {
                       {pushInfo && <span role="status" className="ml-2 font-medium text-emerald-700">{pushInfo}</span>}
                     </div>
                   )}
+                  {push === "on" &&
+                    pushLast &&
+                    (() => {
+                      const l = pushLast;
+                      const what = l.what === "test" ? "Test" : l.what === "guest request" ? "Guest request" : "Delay alarm";
+                      // the server's clock and the phone's may differ: the age is counted on the server's
+                      const when = clock(Date.now() - (l.now - l.at));
+                      const age = l.now - l.at;
+                      let cls = "text-emerald-700";
+                      let txt = "this phone showed it.";
+                      let more = "No sound? Check the phone: notification sound of this app, volume, Do not disturb.";
+                      if (l.r === "") {
+                        cls = "text-[#7a6f5c]";
+                        txt = "being sent ...";
+                        more = "";
+                      } else if (l.r !== "sent") {
+                        cls = "text-red-700";
+                        txt = `the server could not send it${l.why ? " (" + l.why + ")" : ""}.`;
+                        more = "Turn the alarm off and on again.";
+                      } else if (l.ack === false) {
+                        cls = "text-red-700";
+                        txt = `it reached this phone, but the phone could not show it${l.err ? " (" + l.err + ")" : ""}.`;
+                        more = "Allow notifications for this app in the phone's settings.";
+                      } else if (l.ack === null && age < 25_000) {
+                        cls = "text-[#7a6f5c]";
+                        txt = "sent, waiting for the phone ...";
+                        more = "";
+                      } else if (l.ack === null) {
+                        cls = "text-red-700";
+                        txt = "sent, but this phone did not take it.";
+                        more =
+                          "The phone is holding it back: turn off Power saving / Data saver, and in the phone's Settings > Apps set Battery to " +
+                          "Unrestricted for Staff KOT and for Chrome (not Sleeping / Deep sleeping). Then send a test again.";
+                      }
+                      return (
+                        <div role="status" className={`mt-1.5 text-[12px] leading-snug ${cls}`}>
+                          <b>
+                            Last notification ({what}, {when}):
+                          </b>{" "}
+                          {txt} {more}
+                        </div>
+                      );
+                    })()}
                 </div>
                 {push !== "none" && (
                   <button

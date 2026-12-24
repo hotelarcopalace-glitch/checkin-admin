@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { fcmConfigured, pushCheckToken } from "@/lib/fcm";
 import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
-import { kotPushStart, kotPushTest } from "@/lib/kot-push";
+import { kotPushLast, kotPushStart, kotPushTest } from "@/lib/kot-push";
 import { kotCleanDev, kotPushSet, kotPushTokenOk } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
@@ -15,6 +15,8 @@ export const dynamic = "force-dynamic";
  *        {"dev":"..","off":true}                                                          -> {"ok":true}   (takes it back)
  *        {"dev":"..","test":true}   -> {"ok":true} : a test notification goes to this phone in 10 seconds
  *                                      409 = no token is held for it (turn the alarm off and on)
+ *        {"dev":"..","last":true}   -> {"ok":true,"last":{what,at,r,why,ack,ackAt,err,now}|null} : what became of the
+ *                                      last notification sent to this phone (r = Firebase's answer, ack = the phone's)
  * The token is kept in memory only. 503 = notifications are not set up on this server, or Firebase cannot be reached.
  * 422 = Firebase does not know the token.
  */
@@ -24,13 +26,14 @@ export async function POST(req: Request, ctx: KotCtx) {
   if (typeof code !== "string") return code;
   const body = await kotBody(req, 1500);
   if (body instanceof NextResponse) return body;
-  const v = body.value as { dev?: unknown; token?: unknown; off?: unknown; test?: unknown } | null;
+  const v = body.value as { dev?: unknown; token?: unknown; off?: unknown; test?: unknown; last?: unknown } | null;
   const dev = kotCleanDev(v?.dev);
   if (!dev) return kotError(422, "Bad request");
   if (v?.off === true) {
     kotPushSet(code, dev, null);
     return kotJson({ ok: true });
   }
+  if (v?.last === true) return kotJson({ ok: true, last: kotPushLast(code, dev) });
   if (!fcmConfigured()) return kotError(503, "Notifications are not available right now.");
   if (v?.test === true) {
     if (!kotPushTest(code, dev)) return kotError(409, "This phone is not registered for notifications now. Turn the alarm off and on again.");
