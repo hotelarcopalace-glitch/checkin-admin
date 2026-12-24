@@ -1351,6 +1351,11 @@ export function kotPushSet(code: string, dev: string, token: string | null): boo
   return true;
 }
 
+/** The push token this server holds for a phone, or null. Only for sending to it (lib/kot-push.ts). */
+export function kotPushToken(code: string, dev: string): string | null {
+  return store.get(code)?.devs.get(dev)?.token ?? null;
+}
+
 /** The app of this phone is open and asking for the state. True = its push token is held here. */
 export function kotPushSeen(code: string, dev: string): boolean {
   const d = store.get(code)?.devs.get(dev);

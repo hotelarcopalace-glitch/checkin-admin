@@ -411,6 +411,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   // the delay alarm as a notification while the app is closed: off, on, busy (asking), blocked in the phone, none = this browser cannot
   const [push, setPush] = useState<"off" | "on" | "busy" | "blocked" | "none">("off");
   const [pushMsg, setPushMsg] = useState("");
+  const [pushInfo, setPushInfo] = useState(""); // what "Send a test notification" answered
   const devRef = useRef(""); // this phone's id (made once, kept on the phone)
   const pushRef = useRef(false); // on: orders carry the phone's id and the server may notify it
   const pushAt = useRef(0);
@@ -555,8 +556,16 @@ export default function KotStaffApp({ code }: { code: string }) {
         pushRef.current = true;
         lsSet(K + ":push", "on");
         setPush("on");
+        setPushMsg("");
       } catch (e) {
-        if (!ask) return; // tried again at a later state poll
+        if (!ask) {
+          // tried again at a later state poll; said meanwhile, because the alarm cannot reach this phone until it works
+          setPushMsg(
+            `The server does not have this phone's notification address now${e instanceof Error && e.message ? " (" + e.message + ")" : ""}. ` +
+              "It is tried again every minute. If this stays, turn the alarm off and on."
+          );
+          return;
+        }
         pushRef.current = false;
         setPush(Notification.permission === "denied" ? "blocked" : "off");
         setPushMsg(e instanceof Error && e.message ? e.message : "Notifications could not be turned on.");
@@ -564,6 +573,19 @@ export default function KotStaffApp({ code }: { code: string }) {
     },
     [call, K]
   );
+
+  /** A test notification to this phone in 10 seconds: the waiter closes the app and sees whether it comes, with sound. */
+  const pushTest = useCallback(async () => {
+    setPushInfo("");
+    setPushMsg("");
+    try {
+      const r = await call("push", JSON.stringify({ dev: devRef.current, test: true }));
+      if (r.ok) setPushInfo("Close the app now. A test notification comes in 10 seconds.");
+      else setPushMsg(str(r.j?.error) || "The test could not be sent. Try again.");
+    } catch {
+      setPushMsg("No connection: the test could not be sent.");
+    }
+  }, [call]);
 
   const pushOff = useCallback(async () => {
     const was = pushRef.current;
@@ -3171,6 +3193,14 @@ export default function KotStaffApp({ code }: { code: string }) {
                   {pushMsg && (
                     <div role="alert" className="mt-1 text-[12px] leading-snug text-red-700">
                       {pushMsg}
+                    </div>
+                  )}
+                  {push === "on" && (
+                    <div className="mt-1.5 text-[12.5px] leading-snug">
+                      <button type="button" onClick={() => void pushTest()} className="font-semibold text-[#5f1c24] underline underline-offset-2">
+                        Send a test notification
+                      </button>
+                      {pushInfo && <span role="status" className="ml-2 font-medium text-emerald-700">{pushInfo}</span>}
                     </div>
                   )}
                 </div>

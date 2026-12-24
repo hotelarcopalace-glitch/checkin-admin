@@ -146,7 +146,17 @@ export async function pushToToken(
   body: string,
   data: Record<string, string> = {}
 ): Promise<"sent" | "gone" | "failed" | "off"> {
-  if (!fcmConfigured()) return "off";
+  return (await pushToTokenInfo(token, title, body, data)).r;
+}
+
+/** As pushToToken, with a short reason when it was not sent ("HTTP 404 UNREGISTERED"): Firebase's status words only, never the token. */
+export async function pushToTokenInfo(
+  token: string,
+  title: string,
+  body: string,
+  data: Record<string, string> = {}
+): Promise<{ r: "sent" | "gone" | "failed" | "off"; why: string }> {
+  if (!fcmConfigured()) return { r: "off", why: "Firebase is not set up on this server" };
   try {
     const res = await fetch(`https://fcm.googleapis.com/v1/projects/${process.env.FIREBASE_PROJECT_ID}/messages:send`, {
       method: "POST",
@@ -155,11 +165,12 @@ export async function pushToToken(
       body: JSON.stringify({ message: { token, data: { ...data, title, body }, webpush: { headers: { Urgency: "high", TTL: "600" } } } }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (res.ok) return "sent";
+    if (res.ok) return { r: "sent", why: "" };
     const text = await res.text();
-    return res.status === 404 || text.includes("UNREGISTERED") ? "gone" : "failed";
-  } catch {
-    return "failed";
+    const words = [/"status":\s*"([A-Z_]{3,40})"/.exec(text)?.[1], /"errorCode":\s*"([A-Z_]{3,40})"/.exec(text)?.[1]].filter(Boolean).join(" ");
+    return { r: res.status === 404 || text.includes("UNREGISTERED") ? "gone" : "failed", why: `HTTP ${res.status} ${words}`.trim() };
+  } catch (e) {
+    return { r: "failed", why: e instanceof Error && e.name === "TimeoutError" ? "Firebase did not answer in time" : "Firebase could not be reached" };
   }
 }
 
