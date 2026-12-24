@@ -111,7 +111,12 @@ export type KotOrderIn = {
   compl: boolean; // a KOT: true = complimentary (not billed; outlet flag M). A table's complimentary KOT names an occupied room in croom
   shift: boolean; // true = not a KOT: move this running table (all its open KOTs) to the free table "to" (outlet flag F)
   to: string; // a table shift: the free table it goes to; "" otherwise
-  kot: string; // with shift: only this KOT of the table goes (to a free or a running table; outlet flag K); "" = the whole table
+  kot: string; // with shift: only this KOT of the table goes (to a free or a running table; outlet flag K); "" = the whole table.
+  // With deliver: the KOT that was delivered
+  /** true = not a KOT: the food of the KOT "kot" of this table / room was delivered (order clearance; outlet flag V); no items */
+  deliver: boolean;
+  /** with deliver: the ids of the delivered lines, as the hotel sent them in state.pend; none = every line that is left */
+  lines: string[];
   hc: string; // a table's KOT: House Consumption (staff / owner food, not billed; outlet flag H) in this name's code (state.hc); "" otherwise
   disc: string; // bill: the discount % to put on the bill (up to state.dmax, outlet flag E); "" = none
   gphone: string; // bill: the guest's mobile number (10 digits; outlet flag G, compulsory with flag N); "" = none. Passed on, never kept
@@ -166,6 +171,7 @@ type Hotel = {
   houses: Set<string>; // outlets where a phone may make a table's KOT a House Consumption KOT (flag H)
   hcs: Set<string>; // the codes of the names a House Consumption KOT may be made in (state.hc)
   shifts: Set<string>; // outlets where a phone may shift a running table to a free one (flag F)
+  delivers: Set<string>; // outlets where a phone may mark a waiting KOT, or lines of it, as delivered (flag V)
   kshifts: Set<string>; // outlets where a phone may shift one KOT of a table to another table (flag K)
   kots: Set<string>; // outlet + table + KOT no. of the running KOTs a phone may shift (state.kots)
   dmax: number; // highest discount % a phone may give (state.dmax; 0 = none)
@@ -264,7 +270,23 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   // with a shift: one KOT of the table instead of the whole table
   const kotIn = clean(r.kot, 6);
   if (kotIn === null || (kotIn !== "" && !/^[A-Za-z0-9]{1,6}$/.test(kotIn))) return "Bad KOT number";
-  if (!shift && kotIn !== "") return "Bad order";
+  // "delivered" is an order of its own too: a waiting KOT of a table / room, and the lines of it that were delivered
+  if (r.deliver !== undefined && typeof r.deliver !== "boolean") return "Bad order";
+  const deliver = r.deliver === true;
+  if (!shift && !deliver && kotIn !== "") return "Bad order";
+  const lines: string[] = [];
+  if (r.lines !== undefined) {
+    if (!deliver || !Array.isArray(r.lines) || r.lines.length > 60) return "Bad order";
+    for (const v of r.lines) {
+      if (typeof v !== "string" || !/^[1-9][0-9]{0,8}$/.test(v)) return "Bad order";
+      if (!lines.includes(v)) lines.push(v);
+    }
+  }
+  if (deliver) {
+    if (bill || settle || shift || r.compl === true || hcIn !== "") return "Bad order";
+    if (!kotIn) return "Bad KOT number";
+    if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "Bad order";
+  }
   if (shift) {
     if (bill || settle || r.compl === true || hcIn !== "") return "Bad order";
     if (!table) return "A table shift is only for a table";
@@ -279,7 +301,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
-  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", gphone: "", gname: "", allow: "", hc: "", shift: false, to: "", kot: "" };
+  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", gphone: "", gname: "", allow: "", hc: "", shift: false, to: "", kot: "", deliver: false, lines: [] as string[] };
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
@@ -322,8 +344,11 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     return {
       cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "",
       settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, chq: pm === "2" ? chq : "", amt, recv, croom: croom.toUpperCase(),
-      disc: "", gphone: "", gname: "", allow, compl: false, hc: "", shift: false, to: "", kot: "", guest: false,
+      disc: "", gphone: "", gname: "", allow, compl: false, hc: "", shift: false, to: "", kot: "", deliver: false, lines: [], guest: false,
     };
+  }
+  if (deliver) {
+    return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "", ...none, compl: false, kot: kotIn.toUpperCase(), deliver: true, lines, guest: false };
   }
   if (shift) {
     return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "", ...none, compl: false, shift: true, to: toIn.toUpperCase(), kot: kotIn.toUpperCase(), guest: false };
@@ -376,7 +401,8 @@ const STATE_LISTS: [name: string, max: number, min: number, text?: number][] = [
   // F = a running table may be shifted to a free table from the phone,
   // K = one KOT of a running table may be shifted to another (free or running) table from the phone,
   // G = a bill from the phone may carry the guest's mobile number and name, N = that mobile number is compulsory on a bill,
-  // W = the guest of a room may order from this outlet's menu to that room, from the link of state.gst (with R)
+  // W = the guest of a room may order from this outlet's menu to that room, from the link of state.gst (with R),
+  // V = a phone may mark a waiting KOT of state.pend, or lines of it, as delivered (order clearance)
   ["outlets", 20, 2],
   ["groups", 200, 2], // [code, name]
   ["items", 6000, 4], // [outlet code, item code, name, rate, group code]
@@ -389,7 +415,8 @@ const STATE_LISTS: [name: string, max: number, min: number, text?: number][] = [
   // [outlet code, "T" table / "R" room, table or room no, KOT no, time "HH:MM", items "2 TEA|1 TOAST (butter)"]: the KOTs the kitchen
   // has not released yet, as the hotel's kitchen display lists them. A phone shows the ones it sent, how long each has been
   // waiting (on the hotel's clock, see clk) and sounds a tone when one is delayed (state.dly). Present, even empty, only when
-  // the hotel program sends it.
+  // the hotel program sends it. A seventh cell, where the hotel takes "delivered" from a phone (flag V): the id of each line,
+  // in the same order, with a "d" after it once that line was delivered ("1204|1205d|1206").
   ["pend", 800, 5, 400],
   ["pay", 80, 3], // [kind "1" cash / "2" cheque or DD / "3" card / "6" bank transfer / "7" e-wallet, code, name]: payment modes a phone may settle a bill in
 ];
@@ -398,6 +425,7 @@ type StateSets = {
   outlets: Set<string>; rooms: Set<string>; tables: Set<string>; bills: Set<string>; settles: Set<string>; parts: Set<string>;
   rcredits: Set<string>; btcOk: Set<string>; btcs: Set<string>; items: Set<string>;
   discs: Set<string>; gphones: Set<string>; allows: Set<string>; compls: Set<string>; houses: Set<string>; hcs: Set<string>; shifts: Set<string>; kshifts: Set<string>; kots: Set<string>; dmax: number; amax: number;
+  delivers: Set<string>;
   gOutlets: Set<string>;
   tOutlets: Set<string>;
 };
@@ -457,6 +485,7 @@ function checkState(s: Record<string, unknown>): StateSets | string {
     houses: flagged("T", "H"),
     shifts: flagged("T", "F"),
     kshifts: flagged("T", "K"),
+    delivers: flagged("V", "V"),
     kots: new Set(col("kots").map((e) => cell(e[0]) + "\n" + cell(e[1]).toUpperCase() + "\n" + cell(e[2]).toUpperCase())),
     hcs: new Set(col("hc").map((e) => cell(e[0]).toUpperCase())),
     dmax: typeof s.dmax === "number" ? s.dmax : 0,
@@ -519,6 +548,7 @@ function dropState(h: Hotel) {
   h.compls = new Set();
   h.houses = new Set();
   h.shifts = new Set();
+  h.delivers = new Set();
   h.kshifts = new Set();
   h.kots = new Set();
   h.hcs = new Set();
@@ -621,7 +651,7 @@ function hotel(code: string, now: number): Hotel {
       outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), discs: new Set(), gphones: new Set(), allows: new Set(), compls: new Set(), houses: new Set(), hcs: new Set(), shifts: new Set(), kshifts: new Set(), kots: new Set(), dmax: 0, amax: 0, items: new Set(),
       guests: new Map(), gOutlets: new Set(), gItems: new Set(), gMenu: null, gHash: "", gHits: new Map(),
       tblTok: new Map(), tMenu: new Map(), tItems: new Set(), reqs: new Map(), rcids: new Map(), tHits: new Map(),
-      devs: new Map(), kotDev: new Map(), pend: [], dly: [0, 0],
+      devs: new Map(), kotDev: new Map(), pend: [], dly: [0, 0], delivers: new Set(),
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(), clk: -1, clkAt: 0,
     };
     store.set(code, h);
@@ -687,6 +717,7 @@ export function kotPutState(code: string, parsed: unknown): string | null {
   h.compls = sets.compls;
   h.houses = sets.houses;
   h.shifts = sets.shifts;
+  h.delivers = sets.delivers;
   h.kshifts = sets.kshifts;
   h.kots = sets.kots;
   h.hcs = sets.hcs;
@@ -751,7 +782,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
       outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
-      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, gphone: o.gphone, gname: o.gname, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to, kot: o.kot, guest: o.guest,
+      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, gphone: o.gphone, gname: o.gname, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to, kot: o.kot, deliver: o.deliver, lines: o.lines, guest: o.guest,
     });
   }
   return { needState: h.state === null, orders };
@@ -835,7 +866,7 @@ export function kotPutResults(code: string, results: KotResultIn[]) {
     const cid = o ? o.cid : old!.cid;
     const groom = o ? (o.guest ? o.room : "") : old!.groom;
     // a KOT saved for a phone that takes notifications: remembered, for its delay alarm
-    if (o && o.dev && r.ok && r.kot && !o.bill && !o.settle && !o.shift && h.kotDev.size < 4000) {
+    if (o && o.dev && r.ok && r.kot && !o.bill && !o.settle && !o.shift && !o.deliver && h.kotDev.size < 4000) {
       for (const k of r.kot.split(",")) {
         const no = kotNoKey(k);
         if (no) h.kotDev.set(o.outlet + "\n" + no, { dev: o.dev, at: now, lvl: 0, due: 0, dueAt: 0 });
@@ -902,6 +933,18 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
       }
     }
     if (!h.tables.has(o.outlet + "\n" + o.to)) return { error: `Table ${o.to} is not in this outlet's tables now.`, status: 422 };
+  }
+  // a hotel program that does not know "delivered" would take it for an empty KOT: never pass one on to it.
+  // And only for a KOT the hotel lists as waiting, on that table / in that room
+  if (o.deliver) {
+    if (!h.delivers.has(o.outlet)) {
+      return { error: "An order cannot be marked delivered from the phone at this hotel. Ask the cashier.", status: 422 };
+    }
+    const no = kotNoKey(o.kot);
+    const place = (o.table || o.room).toUpperCase();
+    if (!h.pend.some((e) => e[0] === o.outlet && kotNoKey(e[3]) === no && (e[1].toUpperCase() === "R") === !o.table && e[2].toUpperCase() === place)) {
+      return { error: `KOT ${o.kot} is not waiting in the kitchen now. Open Status again.`, status: 422 };
+    }
   }
   if (h.state !== null) {
     if (!h.outlets.has(o.outlet)) return { error: "This outlet is not in the hotel's list now. Reload the page.", status: 422 };
@@ -1079,7 +1122,7 @@ export function kotGuestOrder(code: string, token: string, raw: unknown): { id: 
   }
   const res = kotPutOrder(code, {
     cid: r.cid, outlet, room, table: "", pax: "", bill: false, settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "",
-    croom: "", compl: false, shift: false, to: "", kot: "", hc: "", disc: "", gphone: "", gname: "", allow: "",
+    croom: "", compl: false, shift: false, to: "", kot: "", deliver: false, lines: [], hc: "", disc: "", gphone: "", gname: "", allow: "",
     waiter: "", by: "GUEST", items, note, guest: true,
   });
   if ("id" in res) {

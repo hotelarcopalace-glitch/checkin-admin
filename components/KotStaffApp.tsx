@@ -51,8 +51,10 @@ type Kot = { o: string; t: string; no: string; amt: number; tm: string; it: stri
 /**
  * A KOT the kitchen has not released yet, as the hotel's kitchen display (KOTHNK) lists it. k: "T" table / "R" room, p: its number,
  * tm: the KOT's time "HH:MM" on the hotel computer's clock, it: its lines ("2 TEA", "1 TOAST (butter)").
+ * ids: the hotel's id of each line, dn: that line was delivered already - both empty where the hotel's program does not take
+ * "delivered" from a phone.
  */
-type Pend = { o: string; k: string; p: string; no: string; tm: string; it: string[] };
+type Pend = { o: string; k: string; p: string; no: string; tm: string; it: string[]; ids: string[]; dn: boolean[] };
 /** A KOT sent from this phone: "<outlet>\n<KOT no>", and when. */
 type Mine = { k: string; at: number };
 /** A steward of one outlet (o). The hotel lists them only for outlets where a steward is compulsory. */
@@ -91,7 +93,9 @@ type OrderBody = {
   hc?: string; // a table's KOT: House Consumption (staff / owner food, not billed) in this name's code
   shift?: boolean; // not a KOT: move this running table to the free table "to"
   to?: string;
-  kot?: string; // with shift: only this KOT of the table goes (to a free or a running table)
+  kot?: string; // with shift: only this KOT of the table goes (to a free or a running table). With deliver: the KOT delivered
+  deliver?: boolean; // not a KOT: the food of the waiting KOT "kot" was delivered (order clearance)
+  lines?: string[]; // deliver: the ids of the lines delivered; none = all that is left of the KOT
   chq?: string; // settle by Cheque / DD (pm "2"): its number
   disc?: string; // bill: the discount % to put on it ("" = none)
   gphone?: string; // bill: the guest's mobile number (10 digits; "" = none). Never kept on the phone
@@ -115,7 +119,8 @@ type Rec = {
   cmp?: string; // a complimentary KOT: "Room 101" it is for (a table's), or "yes" (a room's own)
   hcn?: string; // a House Consumption KOT: the name it was made in
   sft?: string; // a table shift: the table it went to
-  sk?: string; // a shift of one KOT: its number
+  sk?: string; // a shift of one KOT: its number. A delivery: the KOT delivered
+  dlv?: string; // a delivery (order clearance): "all" = the whole KOT, or how many of its lines ("2")
 };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
@@ -201,10 +206,16 @@ function toMenu(raw: unknown): Menu {
     // the KOTs waiting in the kitchen (the list is there, even empty, only when the hotel's program sends it)
     pend: Array.isArray(s.pend)
       ? rowsOf(s.pend)
-          .map((e) => ({
-            o: str(e[0]), k: str(e[1]).toUpperCase() === "R" ? "R" : "T", p: str(e[2]).toUpperCase(), no: kotNo(str(e[3])), tm: str(e[4]),
-            it: str(e[5]).split("|").map((x) => x.trim()).filter(Boolean),
-          }))
+          .map((e) => {
+            const it = str(e[5]).split("|").map((x) => x.trim()).filter(Boolean);
+            // the id of each line, "d" after it once it was delivered: used only when it fits the lines one to one
+            const raw = str(e[6]).split("|").map((x) => x.trim());
+            const fits = raw.length === it.length && raw.every((x) => /^[1-9][0-9]{0,8}d?$/.test(x));
+            return {
+              o: str(e[0]), k: str(e[1]).toUpperCase() === "R" ? "R" : "T", p: str(e[2]).toUpperCase(), no: kotNo(str(e[3])), tm: str(e[4]), it,
+              ids: fits ? raw.map((x) => x.replace("d", "")) : [], dn: fits ? raw.map((x) => x.endsWith("d")) : [],
+            };
+          })
           .filter((x) => x.o && x.p && x.no)
       : null,
     dly: Array.isArray(s.dly) ? [Math.max(0, Number(s.dly[0]) || 0), Math.max(0, Number(s.dly[1]) || 0)] : [0, 0],
@@ -393,6 +404,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [mine, setMine] = useState<Mine[]>([]);
   const [tick, setTick] = useState(0);
   const [stAll, setStAll] = useState(false); // Status lists every waiting KOT, not only this phone's
+  const [dlvKey, setDlvKey] = useState(""); // Status: the KOT whose lines are open to be ticked as delivered
+  const [dlvSel, setDlvSel] = useState<string[]>([]); // the lines ticked in it
+  const dlvWatch = useRef<Set<string>>(new Set()); // deliveries sent from this screen whose answer is still to be told
   const [snd, setSnd] = useState(true);
   // the delay alarm as a notification while the app is closed: off, on, busy (asking), blocked in the phone, none = this browser cannot
   const [push, setPush] = useState<"off" | "on" | "busy" | "blocked" | "none">("off");
@@ -676,7 +690,8 @@ export default function KotStaffApp({ code }: { code: string }) {
           stl: body.settle || undefined, pmn: old?.pmn, hcn: body.hc ? old?.hcn ?? "House" : undefined,
           cmp: body.compl ? (body.croom ? `Room ${body.croom}` : "yes") : undefined,
           sft: body.shift ? body.to : undefined,
-          sk: body.shift && body.kot ? body.kot : undefined,
+          sk: (body.shift || body.deliver) && body.kot ? body.kot : undefined,
+          dlv: body.deliver ? (body.lines && body.lines.length > 0 ? String(body.lines.length) : "all") : undefined,
         };
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
@@ -865,7 +880,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     if (!ready) return;
     const add = new Map<string, number>();
     for (const r of recent) {
-      if (r.st !== "done" || r.bill || r.stl || r.sft || !r.o || !r.kot) continue;
+      if (r.st !== "done" || r.bill || r.stl || r.sft || r.dlv || !r.o || !r.kot) continue;
       for (const k of r.kot.split(",")) {
         const n = kotNo(k);
         if (n) add.set(r.o + "\n" + n, r.at);
@@ -1215,6 +1230,51 @@ export default function KotStaffApp({ code }: { code: string }) {
     void post({ cid, ...base });
     if (isDisc) setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: `Discount ${discN}%` } : r)));
   };
+
+  /** "Delivered": the whole waiting KOT (no lines) or the ticked lines of it. The hotel releases the KOT once all its lines are delivered. */
+  const sendDeliver = (x: Pend, lines: string[]) => {
+    if (!online) {
+      setNotice("Hotel computer is offline: the order cannot be marked delivered now.");
+      return;
+    }
+    // the steward's code goes with it only when this name is a steward of the KOT's outlet
+    const steward = menu && me ? menu.waiters.find((w) => (!w.o || w.o === x.o) && w.n.toLowerCase() === me.n.toLowerCase()) : undefined;
+    const cid = newCid();
+    dlvWatch.current.add(cid);
+    setNotice("");
+    setDlvKey("");
+    setDlvSel([]);
+    void post({
+      cid, outlet: x.o, ...(x.k === "R" ? { room: x.p } : { table: x.p }), deliver: true, kot: x.no, lines,
+      waiter: steward && ID_RE.test(steward.c) ? steward.c : "", by: me ? asciiText(me.n, 20).trim() : "", items: [], note: "",
+    });
+  };
+
+  // the answer to a delivery sent from the Status screen: said once, on whatever screen is open
+  useEffect(() => {
+    const w = dlvWatch.current;
+    if (w.size === 0) return;
+    for (const r of recent) {
+      if (!r.dlv || !w.has(r.cid) || r.st === "send" || r.st === "wait") continue;
+      w.delete(r.cid);
+      if (r.st === "done") {
+        if (r.msg) setNotice(r.msg);
+      } else if (r.st === "fail") {
+        setNotice(`KOT ${r.sk ?? ""} was not marked delivered${r.msg ? ": " + r.msg : "."}`);
+      } else {
+        setNotice(`No answer from the hotel: KOT ${r.sk ?? ""} may not be marked delivered. Look at the list, then try again.`);
+      }
+    }
+    // a delivery the server refused outright is taken out of the list (its notice is already up)
+    const have = new Set(recent.map((r) => r.cid));
+    for (const c of [...w]) if (!have.has(c)) w.delete(c);
+  }, [recent]);
+
+  // KOTs with a delivery on its way to the hotel: "<outlet>\n<KOT no>"
+  const dlvBusy = useMemo(
+    () => new Set(recent.filter((r) => r.dlv && r.o && r.sk && (r.st === "send" || r.st === "wait")).map((r) => r.o + "\n" + kotNo(r.sk!))),
+    [recent]
+  );
 
   const sendShift = () => {
     if (!me || !sftReady || !sftRec || lines.length > 0) return;
@@ -3152,7 +3212,7 @@ export default function KotStaffApp({ code }: { code: string }) {
               <div className="mt-8 text-center">
                 <p className="text-[16px] font-semibold text-[#5f5544]">{stAll ? "No order pending" : "No order of this phone is waiting in the kitchen"}</p>
                 <p className="mx-auto mt-2 max-w-sm text-[13.5px] leading-relaxed text-[#7a6f5c]">
-                  An order shows here from the moment its KOT is saved until the kitchen releases it or its bill is made.
+                  An order shows here from the moment its KOT is saved until it is delivered (released) or its bill is made.
                 </p>
               </div>
             ) : (
@@ -3161,6 +3221,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                   const head =
                     x.band >= 3 ? "bg-red-800 text-white" : x.band === 2 ? "bg-red-600 text-white" : x.band === 1 ? "bg-[#ef9f27] text-[#2b1d0e]" : "bg-emerald-600 text-white";
                   const olt = menu.outlets.length > 1 ? menu.outlets.find((o) => o.c === x.o)?.n : "";
+                  // order clearance: where the hotel takes it from a phone and sent the id of every line
+                  const canDlv = x.ids.length > 0 && x.ids.length === x.it.length && !!menu.outlets.find((o) => o.c === x.o)?.f.includes("V");
+                  const nDone = x.dn.filter(Boolean).length;
+                  const open = canDlv && dlvKey === x.key;
+                  const busy = dlvBusy.has(x.key);
+                  const sel = dlvSel.filter((id) => x.ids.includes(id) && !x.dn[x.ids.indexOf(id)]);
                   return (
                     <li key={x.key} className={`overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ${x.band >= 2 ? "ring-red-300" : "ring-black/5"}`}>
                       <div className={`flex items-center gap-3 px-3.5 py-2.5 ${head}`}>
@@ -3179,14 +3245,85 @@ export default function KotStaffApp({ code }: { code: string }) {
                           </span>
                         </span>
                       </div>
-                      {x.it.length > 0 && (
+                      {x.it.length > 0 && !open && (
                         <ul className="px-3.5 py-2 text-[15px] leading-snug">
                           {x.it.map((l, i) => (
-                            <li key={i} className="break-words py-0.5">
+                            <li key={i} className={`break-words py-0.5 ${canDlv && x.dn[i] ? "text-[#9a8f7c] line-through" : ""}`}>
                               {l}
                             </li>
                           ))}
                         </ul>
+                      )}
+                      {canDlv && !open && (
+                        <div className="flex items-center gap-3 border-t border-[#f0e9db] px-3.5 py-2.5">
+                          <span className="min-w-0 flex-1 text-[12.5px] font-medium text-[#7a6f5c]">
+                            {busy ? "Sending to the hotel ..." : nDone > 0 ? `${nDone} of ${x.it.length} delivered` : ""}
+                          </span>
+                          <button
+                            type="button"
+                            disabled={busy || !online}
+                            onClick={() => {
+                              setDlvSel([]);
+                              setDlvKey(x.key);
+                            }}
+                            className="shrink-0 rounded-full bg-[#178a36] px-5 py-2 text-[14.5px] font-semibold text-white active:bg-[#126c2a] disabled:opacity-50"
+                          >
+                            Deliver
+                          </button>
+                        </div>
+                      )}
+                      {open && (
+                        <div className="px-3.5 pb-3.5 pt-2.5">
+                          <p className="text-[13px] font-semibold text-[#5f5544]">Tick the items delivered, or deliver the whole KOT.</p>
+                          <ul className="mt-1 divide-y divide-[#f0e9db]">
+                            {x.it.map((l, i) => {
+                              const id = x.ids[i];
+                              const done = x.dn[i];
+                              return (
+                                <li key={id}>
+                                  <label className="flex items-center gap-3 py-2.5 text-[15.5px] leading-snug">
+                                    <input
+                                      type="checkbox"
+                                      className="h-6 w-6 shrink-0 accent-[#178a36]"
+                                      checked={done || sel.includes(id)}
+                                      disabled={done}
+                                      onChange={() => setDlvSel((v) => (v.includes(id) ? v.filter((y) => y !== id) : [...v, id]))}
+                                    />
+                                    <span className={`min-w-0 flex-1 break-words ${done ? "text-[#9a8f7c] line-through" : ""}`}>{l}</span>
+                                    {done && <span className="shrink-0 text-[12px] font-semibold text-emerald-700">Delivered</span>}
+                                  </label>
+                                </li>
+                              );
+                            })}
+                          </ul>
+                          <div className="mt-2 grid grid-cols-2 gap-2">
+                            <button
+                              type="button"
+                              disabled={sel.length === 0}
+                              onClick={() => sendDeliver(x, sel)}
+                              className="rounded-xl bg-white px-3 py-3 text-[14.5px] font-semibold text-[#178a36] ring-1 ring-[#178a36] disabled:opacity-40"
+                            >
+                              Deliver ticked ({sel.length})
+                            </button>
+                            <button
+                              type="button"
+                              onClick={() => sendDeliver(x, [])}
+                              className="rounded-xl bg-[#178a36] px-3 py-3 text-[14.5px] font-semibold text-white active:bg-[#126c2a]"
+                            >
+                              {nDone > 0 ? "Deliver the rest" : "Deliver whole KOT"}
+                            </button>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setDlvKey("");
+                              setDlvSel([]);
+                            }}
+                            className="mt-2 w-full rounded-xl py-2.5 text-[14px] font-semibold text-[#6b604d]"
+                          >
+                            Cancel
+                          </button>
+                        </div>
                       )}
                     </li>
                   );
@@ -3216,7 +3353,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                       <span className="min-w-0 flex-1">
                         <span className="block text-[16px] font-bold">{whereOf(r)}</span>
                         <span className="block text-[12.5px] text-[#7a6f5c]">
-                          {r.sft
+                          {r.dlv
+                            ? `KOT ${r.sk ?? ""} · ${r.dlv === "all" ? "delivered" : `${r.dlv} ${r.dlv === "1" ? "item" : "items"} delivered`}`
+                            : r.sft
                             ? r.sk ? `KOT ${r.sk} to Table ${r.sft}` : `Shift to Table ${r.sft}`
                             : r.stl
                             ? `${r.bal ? "Part payment" : "Settlement"}${r.pmn ? " · " + r.pmn : ""}${r.st === "done" && r.amt ? " · " + money(Number(r.amt) || 0) : ""}`
@@ -3235,12 +3374,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                         }`}
                       >
                         {r.st === "done"
-                          ? r.sft ? "Shifted" : `${r.stl ? "Rcpt" : r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
+                          ? r.dlv ? "Delivered" : r.sft ? "Shifted" : `${r.stl ? "Rcpt" : r.bill ? "Bill" : "KOT"} ${r.kot || "-"}`
                           : r.st === "wait" || r.st === "send"
                             ? "Waiting"
                             : r.st === "fail"
-                              ? r.sft ? "Not shifted" : r.stl ? "Not settled" : r.bill ? "Not made" : "Not saved"
-                              : "Not delivered"}
+                              ? r.dlv ? "Not marked" : r.sft ? "Not shifted" : r.stl ? "Not settled" : r.bill ? "Not made" : "Not saved"
+                              : "Not sent"}
                       </span>
                     </div>
                     {r.st === "fail" && r.msg && <p className="mt-1.5 break-words text-[13px] text-red-700">{r.msg}</p>}
