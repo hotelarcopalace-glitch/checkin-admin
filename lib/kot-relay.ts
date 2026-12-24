@@ -1359,6 +1359,60 @@ export function kotPushSeen(code: string, dev: string): boolean {
   return true;
 }
 
+/**
+ * What the delay alarm needs to outlive a restart of this server (a deploy): each hotel's phones [id, push token, at, seen]
+ * and which phone sent which KOT [key, phone id, at, lvl, due, dueAt]. lib/kot-push.ts hands it from the process that
+ * stops to the one that starts (lib/kot-push-keep.ts); it is never logged and never goes to the database.
+ */
+export type KotPushKeep = { v: 1; hotels: [string, [string, string, number, number][], [string, string, number, number, number, number][]][] };
+
+/** Null = no phone takes notifications: nothing to hand over. */
+export function kotPushDump(): KotPushKeep | null {
+  const hotels: KotPushKeep["hotels"] = [];
+  for (const [code, h] of store) {
+    if (h.devs.size === 0) continue;
+    hotels.push([
+      code,
+      [...h.devs].map(([d, v]): [string, string, number, number] => [d, v.token, v.at, v.seen]),
+      [...h.kotDev].map(([k, v]): [string, string, number, number, number, number] => [k, v.dev, v.at, v.lvl, v.due, v.dueAt]),
+    ]);
+  }
+  return hotels.length > 0 ? { v: 1, hotels } : null;
+}
+
+/** Takes back what kotPushDump() gave, checked as if it came from outside. A phone already known here is left as it is. */
+export function kotPushRestore(raw: unknown, now = Date.now()): { phones: number; kots: number } {
+  const out = { phones: 0, kots: 0 };
+  const r = raw as { v?: unknown; hotels?: unknown } | null;
+  if (typeof r !== "object" || r === null || r.v !== 1 || !Array.isArray(r.hotels)) return out;
+  const time = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v) && v >= 0 && v <= now + 60_000;
+  for (const e of r.hotels.slice(0, MAX_HOTELS)) {
+    if (!Array.isArray(e) || typeof e[0] !== "string" || !KOT_CODE_RE.test(e[0]) || !Array.isArray(e[1])) continue;
+    const devs: [string, Dev][] = [];
+    for (const d of e[1] as unknown[]) {
+      if (!Array.isArray(d) || typeof d[0] !== "string" || typeof d[1] !== "string" || !time(d[2]) || !time(d[3])) continue;
+      if (!KOT_DEV_RE.test(d[0]) || !KOT_PUSH_TOKEN_RE.test(d[1]) || now - Math.max(d[2], d[3]) > DEV_KEEP_MS) continue;
+      devs.push([d[0], { token: d[1], at: d[2], seen: d[3] }]);
+    }
+    if (devs.length === 0) continue;
+    const h = hotel(e[0], now);
+    for (const [id, v] of devs) {
+      if (h.devs.has(id) || h.devs.size >= MAX_DEVS_PER_HOTEL) continue;
+      h.devs.set(id, v);
+      out.phones++;
+    }
+    for (const k of Array.isArray(e[2]) ? (e[2] as unknown[]) : []) {
+      if (!Array.isArray(k) || typeof k[0] !== "string" || typeof k[1] !== "string" || !time(k[2]) || !time(k[5])) continue;
+      if (k[0].length > 40 || k[0].split("\n").length !== 2 || !h.devs.has(k[1]) || now - k[2] > DEV_KOT_MS) continue;
+      if (![0, 2, 3].includes(k[3] as number) || ![0, 2, 3].includes(k[4] as number)) continue;
+      if (h.kotDev.has(k[0]) || h.kotDev.size >= 4000) continue;
+      h.kotDev.set(k[0], { dev: k[1], at: k[2], lvl: k[3] as number, due: k[4] as number, dueAt: k[5] });
+      out.kots++;
+    }
+  }
+  return out;
+}
+
 export type KotPush = { code: string; dev: string; token: string; title: string; body: string; tag: string };
 
 /** The delay notifications to send now. Each KOT is told once at "Order Delay" and once at "Repeat Delay". */
