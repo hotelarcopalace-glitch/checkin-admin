@@ -74,7 +74,7 @@
   .hcall .num{font-family:var(--display);font-weight:600;font-size:1.15rem;color:var(--maroon);white-space:nowrap}
   nav.main{border-top:1px solid var(--line);background:linear-gradient(180deg,#fff,#fbf4e8)}
   nav.main ul{max-width:var(--maxw);margin:0 auto;padding:0 24px;display:flex;flex-wrap:wrap;list-style:none;gap:2px}
-  nav.main a{display:block;padding:.72rem .7rem;font-weight:600;font-size:.92rem;color:var(--ink);border-radius:9px;transition:background .15s,color .15s}
+  nav.main a{display:block;padding:.72rem .55rem;font-weight:600;font-size:.92rem;color:var(--ink);border-radius:9px;transition:background .15s,color .15s}
   nav.main a:hover{background:var(--gold-soft);color:var(--maroon-deep)}
   .hactions{display:flex;align-items:center;gap:10px}
   .menu-btn,.mcall{display:none;align-items:center;justify-content:center;width:44px;height:44px;border-radius:11px;border:1.5px solid var(--gold);background:#fff;color:var(--maroon);cursor:pointer}
@@ -164,6 +164,9 @@
   .resto li .tx{font-size:.97rem}
   .resto li b{color:var(--maroon-deep);font-weight:700}
   .resto .acts{display:flex;flex-wrap:wrap;gap:12px;margin-top:28px}
+  .resto.alt{background:var(--panel)}
+  .resto-grid.rev{grid-template-columns:1fr minmax(0,430px)}
+  .resto-grid.rev .ad{order:2}
 
   .why{background:var(--maroon);color:#F5E9D6;overflow:hidden}
   .why-grid{display:grid;grid-template-columns:1fr 1fr;gap:56px;align-items:center}
@@ -220,7 +223,8 @@
   @media(max-width:920px){
     .hero-grid{grid-template-columns:1fr;gap:40px;padding:54px 0 66px}
     .why-grid{grid-template-columns:1fr;gap:36px}
-    .resto-grid{grid-template-columns:1fr;gap:34px}
+    .resto-grid,.resto-grid.rev{grid-template-columns:1fr;gap:34px}
+    .resto-grid.rev .ad{order:0}
     .resto .ad{max-width:430px;margin:0 auto}
     .fgrid{grid-template-columns:repeat(2,1fr)}
     .mgrid{grid-template-columns:repeat(2,1fr)}
@@ -294,6 +298,7 @@
       <li><a href="#home">Home</a></li>
       <li><a href="#about">About us</a></li>
       <li><a href="#modules">Product modules</a></li>
+      <li><a href="#hotel">Hotel</a></li>
       <li><a href="#restaurant">Restaurant</a></li>
       <li><a href="#why">Why CHECKIN</a></li>
       <li><a href="#clients">Clients</a></li>
@@ -394,6 +399,29 @@
         <div class="mcard reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 20V10M10 20V4M16 20v-7M22 20H2"/></svg></div><h3>Reports &amp; MIS</h3><p>Department-wise reports for management — sales, tax, occupancy and more.</p></div>
         <div class="mcard reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="M4 5h16v11H8l-4 3z"/><path d="M8 9h8M8 12h5"/></svg></div><h3>SMS Service</h3><p>Send booking, folio and greeting messages straight to guests from the app.</p></div>
         <div class="mcard wide reveal"><div class="ic"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><rect x="6.5" y="2" width="11" height="20" rx="2.2"/><path d="M9.5 11.5l1.8 1.8 3.4-3.6"/><path d="M11 18.5h2"/></svg></div><h3>Web Check-in<span class="new">NEW</span></h3><p>Guests scan the hotel's QR and fill in the details of everyone in the room on their own phone, or scan their Aadhaar there. A group's rooming list comes straight from Excel. All of it appears on the check-in screen.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <section class="resto alt" id="hotel">
+    <div class="wrap resto-grid rev">
+      <a class="ad reveal" href="/images/hotel-ad-full.jpg" target="_blank" rel="noopener" title="Open the leaflet in full size"><img src="/images/hotel-ad.jpg" width="880" height="1190" loading="lazy" alt="CHECKIN hotel software: new features"></a>
+      <div class="reveal">
+        <p class="eyebrow">New in CHECKIN for hotels</p>
+        <h2>Check-in, billing and reports, now on the phone too.</h2>
+        <p class="lead">The new features take the paperwork off the reception desk: the guest's phone, the Aadhaar scan and the mobile apps do the entry.</p>
+        <ul>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>Web Check-in.</b> The guest scans the hotel's QR and fills in the details of everyone in the room on the phone.</span></li>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>Check-in by Aadhaar scan.</b> Name, address, date of birth and ID number fill in automatically.</span></li>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>Guest ID register for Police (e-Visitor).</b> ID details and ID photos of every guest, ready for the police portal.</span></li>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>KOT from the mobile app.</b> Room or table order from the steward's phone, with billing and settlement.</span></li>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>UPI QR and PDF invoices.</b> A QR for the exact amount on every bill. The invoice goes to the guest on WhatsApp or e-mail.</span></li>
+          <li><span class="ck"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"><path d="M20 6L9 17l-5-5"/></svg></span><span class="tx"><b>Owner's phone app.</b> Sold rooms, collection and sales of the day, month and year, wherever you are.</span></li>
+        </ul>
+        <div class="acts">
+          <a class="btn btn-gold" href="tel:+919351449441">Call 93514-49441</a>
+          <a class="btn btn-line" href="/downloads/CHECKIN-Hotel-Software.pdf" target="_blank" rel="noopener">Download the leaflet (PDF)</a>
+        </div>
       </div>
     </div>
   </section>
@@ -592,7 +620,7 @@
   // Keep the URL in sync with the visible section (clean at the top; no #contact
   // stuck after you scroll back up). Skipped on the /sms page.
   (function(){
-    var ids=['home','about','modules','restaurant','why','clients','pricing','services','contact'];
+    var ids=['home','about','modules','hotel','restaurant','why','clients','pricing','services','contact'];
     var cur=null,tick=false;
     function spy(){
       tick=false;
