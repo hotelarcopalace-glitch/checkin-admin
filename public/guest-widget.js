@@ -744,10 +744,10 @@
     if (!st.loggedIn && !isStandalone()) { c.hidden = true; return; }
     c.hidden = false;
     if (st.loggedIn) {
-      var m = mob10(), nm = st.name || "", org = (st.profile && st.profile.organization) || "";
+      var m = mob10(), org = (st.profile && st.profile.organization) || "", nm = org || "My account"; // the company, never the person's name
       var sub = "+91 " + (m.length === 10 ? m.slice(0, 5) + " " + m.slice(5) : m);
       c.className = "acct";
-      c.innerHTML = '<div class="av">' + esc((nm || "G").charAt(0).toUpperCase()) + '</div><div class="who"><b>' + esc(nm || "Guest") + "</b><span>" + esc(sub) + "</span>" + (org ? '<span class="org">' + esc(org) + "</span>" : "") + '</div><span class="live"><i></i>Logged in</span>';
+      c.innerHTML = '<div class="av">' + esc(nm.charAt(0).toUpperCase()) + '</div><div class="who"><b>' + esc(nm) + "</b><span>" + esc(sub) + "</span>" + '</div><span class="live"><i></i>Logged in</span>';
       c.onclick = function () { showSms("messages"); };
     } else {
       c.className = "acct off";
@@ -788,7 +788,7 @@
     }
     if (st.loggedIn) {
       prof.className = "ck-prof";
-      prof.innerHTML = '<div class="ck-av" data-cka="editprofile">👤</div><div class="ck-pi"><div class="ck-pn">' + esc(st.name || "User") + '</div></div><button class="ck-ep" data-cka="editprofile" aria-label="Edit Profile" title="Edit Profile">✎</button>';
+      prof.innerHTML = '<div class="ck-av" data-cka="editprofile">👤</div><div class="ck-pi"><div class="ck-pn">' + esc((st.profile && st.profile.organization) || "My Account") + '</div></div><button class="ck-ep" data-cka="editprofile" aria-label="Edit Profile" title="Edit Profile">✎</button>';
     } else {
       prof.className = "ck-prof guest";
       prof.innerHTML = '<div class="ck-av" data-cka="dologin">👤</div><div class="ck-pn">Guest</div><button class="ck-ep" data-cka="dologin">Login / Sign in</button>';
