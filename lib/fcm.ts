@@ -136,6 +136,53 @@ export async function pushToMobile(
   return { sent, failed };
 }
 
+/**
+ * Sends one notification to one push token, for callers that keep their own tokens (the Staff KOT relay keeps
+ * them in memory: lib/kot-push.ts). Nothing is written to the database. "gone" = the phone no longer owns the token.
+ */
+export async function pushToToken(
+  token: string,
+  title: string,
+  body: string,
+  data: Record<string, string> = {}
+): Promise<"sent" | "gone" | "failed" | "off"> {
+  if (!fcmConfigured()) return "off";
+  try {
+    const res = await fetch(`https://fcm.googleapis.com/v1/projects/${process.env.FIREBASE_PROJECT_ID}/messages:send`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json" },
+      // data-only, as in pushToMobile: the service worker shows it
+      body: JSON.stringify({ message: { token, data: { ...data, title, body }, webpush: { headers: { Urgency: "high", TTL: "600" } } } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) return "sent";
+    const text = await res.text();
+    return res.status === 404 || text.includes("UNREGISTERED") ? "gone" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
+/**
+ * Asks Firebase whether a push token is a real one, without sending anything (validate_only).
+ * "ok" = it is; "bad" = Firebase does not know it; "failed" = Firebase could not be asked (network, or this server's key).
+ */
+export async function pushCheckToken(token: string): Promise<"ok" | "bad" | "failed" | "off"> {
+  if (!fcmConfigured()) return "off";
+  try {
+    const res = await fetch(`https://fcm.googleapis.com/v1/projects/${process.env.FIREBASE_PROJECT_ID}/messages:send`, {
+      method: "POST",
+      headers: { Authorization: `Bearer ${await accessToken()}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ validate_only: true, message: { token, data: { title: "check" } } }),
+      signal: AbortSignal.timeout(10_000),
+    });
+    if (res.ok) return "ok";
+    return res.status === 400 || res.status === 404 ? "bad" : "failed";
+  } catch {
+    return "failed";
+  }
+}
+
 async function log(
   smsId: string | undefined,
   mobile: string,

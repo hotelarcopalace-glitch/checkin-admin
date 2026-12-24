@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
-import { KOT_MAX_ORDER_BODY, kotCleanOrder, kotPutOrder, kotPutOrderForReq } from "@/lib/kot-relay";
+import { KOT_MAX_ORDER_BODY, kotCleanDev, kotCleanOrder, kotPutOrder, kotPutOrderForReq } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -37,6 +37,9 @@ export async function POST(req: Request, ctx: KotCtx) {
   if (body instanceof NextResponse) return body;
   const order = kotCleanOrder(body.value);
   if (typeof order === "string") return kotError(422, order);
+  // "dev" = the phone's id, when it takes the delay alarm of its KOTs as a notification (lib/kot-push.ts)
+  const dev = kotCleanDev((body.value as { dev?: unknown }).dev);
+  if (dev) order.dev = dev;
   const reqId = (body.value as { req?: unknown }).req;
   if (reqId !== undefined && (typeof reqId !== "string" || !/^[0-9a-f]{16}$/.test(reqId))) return kotError(422, "Bad order");
   const r = typeof reqId === "string" ? kotPutOrderForReq(code, order, reqId) : kotPutOrder(code, order);

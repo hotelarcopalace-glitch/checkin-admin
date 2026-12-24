@@ -394,6 +394,12 @@ export default function KotStaffApp({ code }: { code: string }) {
   const [tick, setTick] = useState(0);
   const [stAll, setStAll] = useState(false); // Status lists every waiting KOT, not only this phone's
   const [snd, setSnd] = useState(true);
+  // the delay alarm as a notification while the app is closed: off, on, busy (asking), blocked in the phone, none = this browser cannot
+  const [push, setPush] = useState<"off" | "on" | "busy" | "blocked" | "none">("off");
+  const [pushMsg, setPushMsg] = useState("");
+  const devRef = useRef(""); // this phone's id (made once, kept on the phone)
+  const pushRef = useRef(false); // on: orders carry the phone's id and the server may notify it
+  const pushAt = useRef(0);
   const sndRef = useRef(true);
   const clkRef = useRef<{ sec: number; at: number } | null>(null); // the hotel's clock (seconds of its day) at a moment of this phone's
   const toneRef = useRef<Tone>({ ctx: null, wait: 0 });
@@ -459,6 +465,24 @@ export default function KotStaffApp({ code }: { code: string }) {
       setSnd(false);
       sndRef.current = false;
     }
+    // this phone's id (for the delay alarm as a notification): made once, the same for every hotel
+    let dev = lsGet("ckkot:dev") ?? "";
+    if (!/^[A-Za-z0-9]{16,32}$/.test(dev)) {
+      const abc = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz23456789";
+      const rnd = new Uint8Array(24);
+      crypto.getRandomValues(rnd);
+      dev = Array.from(rnd, (b) => abc[b % abc.length]).join("");
+      lsSet("ckkot:dev", dev);
+    }
+    devRef.current = dev;
+    if (typeof Notification === "undefined" || !("serviceWorker" in navigator) || !("PushManager" in window)) {
+      setPush("none");
+    } else if (Notification.permission === "denied") {
+      setPush("blocked");
+    } else if (lsGet(K + ":push") === "on" && Notification.permission === "granted" && sndRef.current) {
+      pushRef.current = true; // the first state poll finds out whether the server still holds the token
+      setPush("on");
+    }
     setReady(true);
     return () => window.removeEventListener("hashchange", onHash);
   }, [code, K]);
@@ -485,6 +509,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   const call = useCallback(
     async (path: string, body?: string) => {
       const headers: Record<string, string> = { "X-Staff-Key": skey };
+      if (pushRef.current && devRef.current) headers["X-Dev"] = devRef.current; // "this phone's app is open"
       if (body !== undefined) headers["Content-Type"] = "application/json";
       const res = await fetch(`/api/kot/${code}/${path}`, { method: body === undefined ? "GET" : "POST", headers, body, cache: "no-store" });
       const j = (await res.json().catch(() => null)) as Record<string, unknown> | null;
@@ -493,6 +518,52 @@ export default function KotStaffApp({ code }: { code: string }) {
     },
     [code, skey, forgetKey]
   );
+
+  /*
+   * ---- the delay alarm while the app is closed: the phone lets this site send it notifications ----
+   * ask = the waiter pressed "Turn on" (the phone may show its Allow box). Without it this only gives the server the
+   * phone's token again, e.g. after the server was restarted (the server keeps tokens in memory only).
+   */
+  const pushRegister = useCallback(
+    async (ask: boolean) => {
+      if (!devRef.current || typeof Notification === "undefined") return;
+      if (!ask && (Notification.permission !== "granted" || Date.now() - pushAt.current < 60_000)) return;
+      pushAt.current = Date.now();
+      if (ask) {
+        setPush("busy");
+        setPushMsg("");
+      }
+      try {
+        const fb = await import("@/lib/firebase-client");
+        const token = await fb.requestPushToken();
+        const r = await call("push", JSON.stringify({ dev: devRef.current, token }));
+        if (!r.ok) throw new Error(str(r.j?.error) || "This phone could not be registered. Try again.");
+        pushRef.current = true;
+        lsSet(K + ":push", "on");
+        setPush("on");
+      } catch (e) {
+        if (!ask) return; // tried again at a later state poll
+        pushRef.current = false;
+        setPush(Notification.permission === "denied" ? "blocked" : "off");
+        setPushMsg(e instanceof Error && e.message ? e.message : "Notifications could not be turned on.");
+      }
+    },
+    [call, K]
+  );
+
+  const pushOff = useCallback(async () => {
+    const was = pushRef.current;
+    pushRef.current = false;
+    lsSet(K + ":push", "off");
+    setPush((p) => (p === "none" || p === "blocked" ? p : "off"));
+    setPushMsg("");
+    if (!was || !devRef.current) return;
+    try {
+      await call("push", JSON.stringify({ dev: devRef.current, off: true }));
+    } catch {
+      /* the server forgets it by itself when the phone is not heard of */
+    }
+  }, [call, K]);
 
   /* ---- the hotel's state: now, every 20 s and when the page is looked at again ---- */
   const loadState = useCallback(async () => {
@@ -504,6 +575,8 @@ export default function KotStaffApp({ code }: { code: string }) {
       if (!r.ok || !r.j) return;
       setNet(true);
       setOnline(r.j.online === true);
+      // the server does not hold this phone's notification token (it was restarted): give it again
+      if (pushRef.current && r.j.push === false) void pushRegister(false);
       // the hotel computer's clock: "how long has this KOT been waiting" is counted on it, as its kitchen display does
       const clk = Number(r.j.clk);
       if (Number.isFinite(clk) && clk >= 0) clkRef.current = { sec: clk, at: Date.now() };
@@ -608,7 +681,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         return [rec, ...list.filter((r) => r.cid !== cid)].slice(0, RECENT_MAX);
       });
       try {
-        const r = await call("order", JSON.stringify(body));
+        const r = await call("order", JSON.stringify(pushRef.current && devRef.current ? { ...body, dev: devRef.current } : body));
         if (r.status === 403) return;
         if (r.ok && r.j && typeof r.j.id === "string") {
           patch({ id: r.j.id, st: "wait" });
@@ -922,9 +995,9 @@ export default function KotStaffApp({ code }: { code: string }) {
   /*
    * A phone whose screen has gone off runs nothing, so it cannot give the delay tone. While the tone is on, the hotel
    * has a delay time and an order of this phone waits in the kitchen, the screen is kept awake (where the phone's
-   * browser can: Screen Wake Lock). It is let go when nothing waits; the phone takes it away when the app is left.
+   * browser can: Screen Wake Lock) - unless the phone takes the alarm as a notification, which reaches it anyway. It is let go when nothing waits; the phone takes it away when the app is left.
    */
-  const keepAwake = snd && (menu?.dly?.[0] ?? 0) > 0 && myPend.length > 0;
+  const keepAwake = snd && push !== "on" && (menu?.dly?.[0] ?? 0) > 0 && myPend.length > 0;
   useEffect(() => {
     if (!keepAwake) return;
     type Lock = { release: () => Promise<void> };
@@ -1041,6 +1114,7 @@ export default function KotStaffApp({ code }: { code: string }) {
     lsSet(K + ":snd", on ? "on" : "off");
     toneRef.current.wait = 0;
     if (on) alarm(2); // so that the waiter hears what it sounds like
+    else void pushOff(); // no tone wanted: no notification either
   };
 
   const setQty = (c: string, d: number) => {
@@ -2998,7 +3072,9 @@ export default function KotStaffApp({ code }: { code: string }) {
                 </p>
                 {dlyMin > 0 && snd && (
                   <p className="mt-0.5 text-[12px] leading-snug text-[#7a6f5c]">
-                    The tone is for orders sent from this phone. Keep this app open and the media volume up.
+                    {push === "on"
+                      ? "For orders sent from this phone. App open: the tone (media volume). App closed: a notification."
+                      : "The tone is for orders sent from this phone. Keep this app open and the media volume up."}
                   </p>
                 )}
               </div>
@@ -3017,6 +3093,40 @@ export default function KotStaffApp({ code }: { code: string }) {
               <div role="alert" className="mt-3 rounded-xl bg-[#fff1d1] px-3.5 py-2.5 text-[13.5px] leading-snug text-[#7a4300] ring-1 ring-[#e9b44c]">
                 <b>The delay tone is off:</b> the hotel has not set after how many minutes an order is late. Set it on the hotel computer:
                 UTILITY &gt; System Parameter &gt; SMS Feature &gt; Sound SMS &gt; &quot;Delay order in Minute&quot; and &quot;Repeat Delay order&quot;.
+              </div>
+            )}
+            {snd && (dlyMin > 0 || reqOn) && (
+              <div className="mt-3 flex items-center gap-3 rounded-xl bg-white px-3.5 py-2.5 shadow-sm ring-1 ring-black/5">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[14px] font-semibold">Alarm when the app is closed</div>
+                  <div className="mt-0.5 text-[12px] leading-snug text-[#7a6f5c]">
+                    {push === "on"
+                      ? "On. This phone gets a notification with sound when your order is late, even with the app closed or the screen off."
+                      : push === "blocked"
+                        ? "Notifications are blocked for this app in the phone's settings. Allow them there, then turn this on."
+                        : push === "none"
+                          ? "Not available in this browser. On an iPhone: add Staff KOT to the Home Screen and open it from there."
+                          : "Get a notification with sound when your order is late, even with the app closed or the screen off."}
+                  </div>
+                  {pushMsg && (
+                    <div role="alert" className="mt-1 text-[12px] leading-snug text-red-700">
+                      {pushMsg}
+                    </div>
+                  )}
+                </div>
+                {push !== "none" && (
+                  <button
+                    type="button"
+                    disabled={push === "busy"}
+                    aria-pressed={push === "on"}
+                    onClick={() => (push === "on" ? void pushOff() : void pushRegister(true))}
+                    className={`shrink-0 rounded-full px-3.5 py-2 text-[13px] font-semibold ring-1 disabled:opacity-50 ${
+                      push === "on" ? "bg-[#178a36] text-white ring-[#178a36]" : "bg-white text-[#5f1c24] ring-[#5f1c24]"
+                    }`}
+                  >
+                    {push === "on" ? "On" : push === "busy" ? "Wait ..." : "Turn on"}
+                  </button>
+                )}
               </div>
             )}
             <div role="tablist" aria-label="Which orders" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#d3d8e1] p-1">

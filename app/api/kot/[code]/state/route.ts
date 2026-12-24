@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { kotBody, kotError, kotGate, kotJson, type KotCtx } from "@/lib/kot-http";
-import { KOT_MAX_STATE_BODY, kotGetState, kotPutState } from "@/lib/kot-relay";
+import { KOT_MAX_STATE_BODY, kotGetState, kotPutState, kotCleanDev, kotPushSeen } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -36,7 +36,11 @@ export async function GET(req: Request, ctx: KotCtx) {
   if (typeof code !== "string") return code;
   const have = new URL(req.url).searchParams.get("h") ?? "";
   const s = kotGetState(code);
-  const head = `{"ok":true,"online":${s.online ? "true" : "false"},"hash":${JSON.stringify(s.hash)},"clk":${s.clk}`;
+  // X-Dev = the phone's id, when it takes the delay alarm as a notification: "push" says whether its token is held here
+  // (false after a restart of this server: the app then gives it again)
+  const dev = kotCleanDev(req.headers.get("x-dev"));
+  const push = dev ? `,"push":${kotPushSeen(code, dev) ? "true" : "false"}` : "";
+  const head = `{"ok":true,"online":${s.online ? "true" : "false"},"hash":${JSON.stringify(s.hash)},"clk":${s.clk}${push}`;
   // the state is kept as JSON text: it goes out as it is, without being parsed again
   const tail = s.state === null ? `,"state":null}` : have === s.hash ? "}" : `,"state":${s.state}}`;
   return new NextResponse(head + tail, {

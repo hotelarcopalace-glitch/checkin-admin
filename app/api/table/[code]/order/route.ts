@@ -1,5 +1,6 @@
 import { NextResponse } from "next/server";
 import { kotBody, kotError, kotGuestGate, kotJson, type KotCtx } from "@/lib/kot-http";
+import { kotPushAsk } from "@/lib/kot-push";
 import { kotTableAsk } from "@/lib/kot-relay";
 
 export const runtime = "nodejs";
@@ -21,5 +22,6 @@ export async function POST(req: Request, ctx: KotCtx) {
   if (body instanceof NextResponse) return body;
   const r = kotTableAsk(g.code, g.token, body.value);
   if ("error" in r) return kotError(r.status, r.error);
+  if (r.fresh) kotPushAsk(g.code, r.table); // waiters whose app is closed get a notification
   return kotJson({ ok: true, id: r.id });
 }

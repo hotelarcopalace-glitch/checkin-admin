@@ -65,6 +65,10 @@ const PENDING_MS = 10 * 60_000; // an order nobody took is failed after this
 const RESULT_MS = 12 * 60 * 60_000; // finished results are kept this long
 const STATE_MS = 3 * 60 * 60_000; // a state is dropped when the hotel has been away this long
 const SWEEP_MS = 30_000;
+const DEV_KOT_MS = 24 * 60 * 60_000; // how long a KOT is remembered as sent from a phone
+const DEV_KEEP_MS = 14 * 24 * 60 * 60_000; // a phone's push token not heard of for this long is dropped
+const DEV_OPEN_MS = 45_000; // a phone whose app asked for the state within this time has the app open (it asks every 20 s)
+const MAX_DEVS_PER_HOTEL = 100;
 const REQ_ASK_MS = 15 * 60_000; // a table guest's request no waiter answered is closed after this
 const REQ_KEEP_MS = 6 * 60 * 60_000; // an answered / closed request is kept this long (the guest's phone asks what became of it)
 
@@ -83,6 +87,8 @@ export const KOT_TIMEOUT_MSG = "The hotel computer did not take the order. Tell 
 export type KotItem = { c: string; q: number; m: string };
 
 export type KotOrderIn = {
+  /** the phone that sent it (kotCleanDev), when it wants the delay alarm of its KOTs as a notification; never given to the hotel */
+  dev?: string;
   cid: string;
   outlet: string;
   room: string; // a room order: the room number, and table is ""
@@ -133,6 +139,11 @@ type Req = {
   st: "ask" | "taken" | "no" | "old"; order: string; endAt: number;
 };
 
+/** A staff phone that takes notifications while its app is closed: its push (FCM) token. Memory only. */
+type Dev = { token: string; at: number; seen: number };
+/** A KOT a phone sent: which phone, the delay level it was last told (0, 2 delay, 3 repeat delay), and a level waiting to be told. */
+type KotDev = { dev: string; at: number; lvl: number; due: number; dueAt: number };
+
 type Hotel = {
   created: number;
   lastSeen: number; // when the hotel last polled (0 = never)
@@ -170,6 +181,10 @@ type Hotel = {
   tMenu: Map<string, { name: string; json: string; hash: string }>; // outlet -> its name and its menu for a table's guest (rate above 0)
   tItems: Set<string>; // "<outlet>\n<item code>" of those menus
   reqs: Map<string, Req>; // what guests asked for from a table's QR
+  devs: Map<string, Dev>; // phone id -> its push token (the delay alarm while the app is closed)
+  kotDev: Map<string, KotDev>; // "<outlet>\n<KOT no.>" -> the phone that sent it
+  pend: [string, string, string, string, string][]; // the KOTs waiting in the kitchen: outlet, "T"/"R", table/room, KOT no., "HH:MM" (state.pend)
+  dly: [number, number]; // state.dly: minutes to "Order Delay", minutes more to "Repeat Delay"; 0 = none
   rcids: Map<string, string>; // a guest's client id -> request id
   tHits: Map<string, number[]>; // table token -> when its last requests came
   pending: Map<string, Pending>;
@@ -538,6 +553,8 @@ function expire(h: Hotel, now: number) {
       if (h.cids.get(f.cid) === id) h.cids.delete(f.cid);
     }
   }
+  for (const [k, v] of h.kotDev) if (now - v.at > DEV_KOT_MS) h.kotDev.delete(k);
+  for (const [k, v] of h.devs) if (now - Math.max(v.at, v.seen) > DEV_KEEP_MS) h.devs.delete(k);
   // a table guest's request nobody answered is closed; closed ones are forgotten after some hours
   for (const [id, r] of h.reqs) {
     if (r.st === "ask" && now - r.at > REQ_ASK_MS) {
@@ -556,7 +573,7 @@ function sweep(now: number) {
   for (const [code, h] of store) {
     expire(h, now);
     if (h.state !== null && now - Math.max(h.lastSeen, h.stateAt) > STATE_MS) dropState(h);
-    if (h.state === null && h.pending.size === 0 && h.finished.size === 0 && h.reqs.size === 0 && h.polls.size === 0 && !isOnline(h, now)) {
+    if (h.state === null && h.pending.size === 0 && h.finished.size === 0 && h.reqs.size === 0 && h.devs.size === 0 && h.polls.size === 0 && !isOnline(h, now)) {
       store.delete(code);
     }
   }
@@ -604,6 +621,7 @@ function hotel(code: string, now: number): Hotel {
       outlets: new Set(), rooms: new Set(), tables: new Set(), bills: new Set(), settles: new Set(), parts: new Set(), rcredits: new Set(), btcOk: new Set(), btcs: new Set(), discs: new Set(), gphones: new Set(), allows: new Set(), compls: new Set(), houses: new Set(), hcs: new Set(), shifts: new Set(), kshifts: new Set(), kots: new Set(), dmax: 0, amax: 0, items: new Set(),
       guests: new Map(), gOutlets: new Set(), gItems: new Set(), gMenu: null, gHash: "", gHits: new Map(),
       tblTok: new Map(), tMenu: new Map(), tItems: new Set(), reqs: new Map(), rcids: new Map(), tHits: new Map(),
+      devs: new Map(), kotDev: new Map(), pend: [], dly: [0, 0],
       pending: new Map(), finished: new Map(), cids: new Map(), polls: new Set(), clk: -1, clkAt: 0,
     };
     store.set(code, h);
@@ -696,6 +714,10 @@ export function kotPutState(code: string, parsed: unknown): string | null {
     h.gMenu = null;
     h.gHash = "";
   }
+  // for the delay alarm of a phone whose app is closed (kotPushDue)
+  h.pend = col("pend").map((e) => [cell(e[0]), cell(e[1]), cell(e[2]), cell(e[3]), cell(e[4])] as [string, string, string, string, string]);
+  const dl = Array.isArray(rest.dly) ? (rest.dly as unknown[]) : [];
+  h.dly = [Math.max(0, Number(dl[0]) || 0), Math.max(0, Number(dl[1]) || 0)];
   // the menu a table's guest sees: one outlet, only items that have a rate
   h.tblTok = tblTok;
   h.tMenu = new Map();
@@ -812,6 +834,13 @@ export function kotPutResults(code: string, results: KotResultIn[]) {
     if (!o && !(old && old.auto)) continue;
     const cid = o ? o.cid : old!.cid;
     const groom = o ? (o.guest ? o.room : "") : old!.groom;
+    // a KOT saved for a phone that takes notifications: remembered, for its delay alarm
+    if (o && o.dev && r.ok && r.kot && !o.bill && !o.settle && !o.shift && h.kotDev.size < 4000) {
+      for (const k of r.kot.split(",")) {
+        const no = kotNoKey(k);
+        if (no) h.kotDev.set(o.outlet + "\n" + no, { dev: o.dev, at: now, lvl: 0, due: 0, dueAt: 0 });
+      }
+    }
     h.pending.delete(r.id);
     h.finished.delete(r.id);
     h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, amt: r.amt, auto: false, groom });
@@ -1120,7 +1149,7 @@ export function kotTableView(code: string, token: string, have: string): KotTabl
 }
 
 /** A table guest asks for an order. It waits for a waiter; returns the request's id or an error. */
-export function kotTableAsk(code: string, token: string, raw: unknown): { id: string } | { error: string; status: number } {
+export function kotTableAsk(code: string, token: string, raw: unknown): { id: string; fresh: boolean; table: string } | { error: string; status: number } {
   const now = Date.now();
   sweep(now);
   const h = store.get(code);
@@ -1132,7 +1161,7 @@ export function kotTableAsk(code: string, token: string, raw: unknown): { id: st
   const r = raw as Record<string, unknown>;
   if (typeof r.cid !== "string" || !/^[A-Za-z0-9-]{16,40}$/.test(r.cid)) return { error: "Bad order id", status: 422 };
   const had = h.rcids.get(r.cid);
-  if (had) return { id: had };
+  if (had) return { id: had, fresh: false, table: t.t };
   const items = guestItems(r.items, (c) => h.tItems.has(t.o + "\n" + c));
   if (!Array.isArray(items)) return items;
   const note = cleanText(r.note, 25);
@@ -1157,7 +1186,7 @@ export function kotTableAsk(code: string, token: string, raw: unknown): { id: st
   h.rcids.set(r.cid, id);
   hits.push(now);
   h.tHits.set(token, hits);
-  return { id };
+  return { id, fresh: true, table: t.t };
 }
 
 export type KotTableStatus = { id: string; st: "ask" | "wait" | "done" | "fail" | "no" | "old" | "lost"; kot: string; warn: boolean };
@@ -1234,4 +1263,113 @@ export function kotPutOrderForReq(code: string, o: KotOrderIn, reqId: string): {
     r.endAt = now;
   }
   return res;
+}
+
+/* ------------------------------------------------------------------ the delay alarm while the app is closed */
+
+/**
+ * A phone whose Staff KOT app is closed (or whose screen is off) runs nothing, so it cannot sound the delay tone.
+ * A waiter may let the phone take notifications instead: the app gives this server the phone's push token
+ * (kotPushSet), each KOT it sends carries the phone's id (KotOrderIn.dev), and kotPushDue, called every few
+ * seconds by lib/kot-push.ts, says which phones must be told that a KOT of theirs has become "Order Delay" or
+ * "Repeat Delay" - counted exactly as the app counts it: on the hotel computer's clock, with the hotel's minutes.
+ * A phone whose app is open is not told: the app sounds its own tone.
+ * Everything here is in memory only; after a restart of this server a phone registers again when its app is opened.
+ */
+
+export const KOT_DEV_RE = /^[A-Za-z0-9]{16,32}$/;
+const KOT_PUSH_TOKEN_RE = /^[A-Za-z0-9_:\-]{60,500}$/;
+
+export function kotCleanDev(v: unknown): string {
+  return typeof v === "string" && KOT_DEV_RE.test(v) ? v : "";
+}
+
+/** KOT numbers are compared as the app compares them: "007" = "7", letters in capitals. */
+function kotNoKey(v: string): string {
+  const t = v.trim().toUpperCase();
+  return /^[0-9]+$/.test(t) ? String(Number(t)) : t;
+}
+
+export function kotPushTokenOk(token: string): boolean {
+  return KOT_PUSH_TOKEN_RE.test(token);
+}
+
+/** A phone gives its push token (or, with null, takes it back). False = refused. */
+export function kotPushSet(code: string, dev: string, token: string | null): boolean {
+  const now = Date.now();
+  if (token === null) {
+    store.get(code)?.devs.delete(dev);
+    return true;
+  }
+  if (!KOT_DEV_RE.test(dev) || !KOT_PUSH_TOKEN_RE.test(token)) return false;
+  const h = hotel(code, now);
+  if (!h.devs.has(dev) && h.devs.size >= MAX_DEVS_PER_HOTEL) return false;
+  h.devs.set(dev, { token, at: now, seen: now });
+  return true;
+}
+
+/** The app of this phone is open and asking for the state. True = its push token is held here. */
+export function kotPushSeen(code: string, dev: string): boolean {
+  const d = store.get(code)?.devs.get(dev);
+  if (!d) return false;
+  d.seen = Date.now();
+  return true;
+}
+
+export type KotPush = { code: string; dev: string; token: string; title: string; body: string; tag: string };
+
+/** The delay notifications to send now. Each KOT is told once at "Order Delay" and once at "Repeat Delay". */
+export function kotPushDue(now = Date.now()): KotPush[] {
+  const out: KotPush[] = [];
+  for (const [code, h] of store) {
+    if (h.devs.size === 0 || h.kotDev.size === 0 || h.dly[0] <= 0 || h.pend.length === 0) continue;
+    // the list of waiting KOTs and the clock are the hotel computer's: without it nothing is known
+    if (h.state === null || !isOnline(h, now) || h.clk < 0 || now - h.clkAt > 10 * 60_000) continue;
+    const nowMin = Math.floor((((h.clk + (now - h.clkAt) / 1000) % 86400) + 86400) % 86400 / 60);
+    const [d, r] = h.dly;
+    for (const [o, kind, place, no, tm] of h.pend) {
+      const k = h.kotDev.get(o + "\n" + kotNoKey(no));
+      if (!k) continue;
+      const m = /^([0-9]{1,2}):([0-9]{2})/.exec(tm);
+      if (!m) continue;
+      let min = nowMin - (Number(m[1]) * 60 + Number(m[2]));
+      if (min < -720) min += 1440; // ordered before midnight
+      const lvl = min > d + r ? 3 : min > d ? 2 : 0;
+      if (lvl <= k.lvl) continue;
+      const dv = h.devs.get(k.dev);
+      if (!dv) {
+        k.lvl = lvl; // that phone takes no notifications (any more)
+        continue;
+      }
+      if (k.due !== lvl) {
+        k.due = lvl; // it has just become late
+        k.dueAt = now;
+      }
+      if (dv.seen > k.dueAt) {
+        k.lvl = lvl; // the app was open after that: it has sounded its own tone
+      } else if (now - dv.seen > DEV_OPEN_MS) {
+        k.lvl = lvl; // the app is closed: a notification
+        out.push({
+          code, dev: k.dev, token: dv.token,
+          title: lvl >= 3 ? "Order delayed AGAIN" : "Order delayed",
+          body: `${kind === "R" ? "Room" : "Table"} ${place} - KOT ${no} is waiting in the kitchen for ${min} minutes.`,
+          tag: `kot-${o}-${kotNoKey(no)}`,
+        });
+      }
+      // else: the app may be open (it asked a moment ago): looked at again on the next round
+    }
+  }
+  return out;
+}
+
+/** The phones to tell that a guest asked for an order from a table's QR: every phone of the hotel whose app is closed. */
+export function kotPushForAsk(code: string, table: string, now = Date.now()): KotPush[] {
+  const h = store.get(code);
+  if (!h) return [];
+  const out: KotPush[] = [];
+  for (const [dev, dv] of h.devs) {
+    if (now - dv.seen <= DEV_OPEN_MS) continue; // its app is open: it shows the request with a tone itself
+    out.push({ code, dev, token: dv.token, title: "A guest's order is waiting", body: `Table ${table} - open Staff KOT to accept it.`, tag: `req-${table}` });
+  }
+  return out;
 }

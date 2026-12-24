@@ -29,9 +29,13 @@ if (config.projectId) {
     const url = d.url || (d.smsId ? "/sms?hl=" + encodeURIComponent(d.smsId) : "/sms");
     self.registration.showNotification(title, {
       body,
-      icon: "/icon-192.png",
+      icon: d.icon || "/icon-192.png",
       badge: "/badge-96.png", // monochrome mask: Android draws only its shape in the status bar
-      tag: d.smsId ? "ck-sms-" + d.smsId : undefined,
+      tag: d.tag || (d.smsId ? "ck-sms-" + d.smsId : undefined),
+      // Staff KOT's delay alarm (alarm = "1"): sounds again when the same KOT is late a second time, stays until tapped
+      renotify: d.alarm === "1" && !!d.tag,
+      requireInteraction: d.alarm === "1",
+      vibrate: d.alarm === "1" ? [400, 150, 400, 150, 400] : undefined,
       data: { url },
     });
   });
