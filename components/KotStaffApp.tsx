@@ -256,12 +256,12 @@ function bandOf(min: number, d: number, r: number): number {
 
 type Tone = { ctx: AudioContext | null; wait: number };
 
-/** Short beeps: two for "Order Delay" (level 2), three higher ones for "Repeat Delay" (level 3). False when the phone would not play. */
+/** Loud beeps: four for "Order Delay" (level 2), six higher ones for "Repeat Delay" (level 3). False when the phone would not play. */
 function playTone(t: Tone, level: number): boolean {
   const ctx = t.ctx;
   if (!ctx || ctx.state !== "running") return false;
   try {
-    const n = level >= 3 ? 3 : 2;
+    const n = level >= 3 ? 6 : 4;
     const hz = level >= 3 ? 1175 : 880;
     const t0 = ctx.currentTime + 0.05;
     for (let i = 0; i < n; i++) {
@@ -271,7 +271,7 @@ function playTone(t: Tone, level: number): boolean {
       o.frequency.value = hz;
       const a = t0 + i * 0.32;
       g.gain.setValueAtTime(0.0001, a);
-      g.gain.exponentialRampToValueAtTime(0.35, a + 0.02);
+      g.gain.exponentialRampToValueAtTime(0.9, a + 0.02);
       g.gain.exponentialRampToValueAtTime(0.0001, a + 0.22);
       o.connect(g);
       g.connect(ctx.destination);
@@ -854,7 +854,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   const alarm = useCallback((level: number) => {
     if (!sndRef.current) return;
     try {
-      navigator.vibrate?.(level >= 3 ? [250, 120, 250, 120, 250] : [250, 120, 250]);
+      navigator.vibrate?.(level >= 3 ? [400, 150, 400, 150, 400, 150, 400] : [400, 150, 400, 150, 400]);
     } catch {
       /* no vibration on this phone */
     }
@@ -918,6 +918,37 @@ export default function KotStaffApp({ code }: { code: string }) {
     }
     if (level > 0) alarm(level);
   }, [myPend, ready, menu, K, alarm]);
+
+  /*
+   * A phone whose screen has gone off runs nothing, so it cannot give the delay tone. While the tone is on, the hotel
+   * has a delay time and an order of this phone waits in the kitchen, the screen is kept awake (where the phone's
+   * browser can: Screen Wake Lock). It is let go when nothing waits; the phone takes it away when the app is left.
+   */
+  const keepAwake = snd && (menu?.dly?.[0] ?? 0) > 0 && myPend.length > 0;
+  useEffect(() => {
+    if (!keepAwake) return;
+    type Lock = { release: () => Promise<void> };
+    const wl = (navigator as unknown as { wakeLock?: { request: (t: "screen") => Promise<Lock> } }).wakeLock;
+    if (!wl) return;
+    let lock: Lock | null = null;
+    let gone = false;
+    const take = () => {
+      if (gone || document.hidden) return;
+      wl.request("screen")
+        .then((l) => {
+          if (gone) void l.release().catch(() => undefined);
+          else lock = l;
+        })
+        .catch(() => undefined); // battery saver, or the phone said no
+    };
+    take();
+    document.addEventListener("visibilitychange", take); // the phone drops it when the app is hidden
+    return () => {
+      gone = true;
+      document.removeEventListener("visibilitychange", take);
+      void lock?.release().catch(() => undefined);
+    };
+  }, [keepAwake]);
 
   /* ---- guests' orders from a table's QR: listed while the hotel has table QR on, with a tone for a new one ---- */
   const reqOn = !!menu?.outlets.some((o) => o.f.includes("U"));
@@ -2965,6 +2996,11 @@ export default function KotStaffApp({ code }: { code: string }) {
                     ? `Delay after ${dlyMin} min${rptMin > 0 ? ` · repeat delay after ${dlyMin + rptMin} min` : ""}`
                     : "No delay time is set at the hotel."}
                 </p>
+                {dlyMin > 0 && snd && (
+                  <p className="mt-0.5 text-[12px] leading-snug text-[#7a6f5c]">
+                    The tone is for orders sent from this phone. Keep this app open and the media volume up.
+                  </p>
+                )}
               </div>
               <button
                 type="button"
@@ -2977,6 +3013,12 @@ export default function KotStaffApp({ code }: { code: string }) {
                 {snd ? "Tone on" : "Tone off"}
               </button>
             </div>
+            {dlyMin <= 0 && (
+              <div role="alert" className="mt-3 rounded-xl bg-[#fff1d1] px-3.5 py-2.5 text-[13.5px] leading-snug text-[#7a4300] ring-1 ring-[#e9b44c]">
+                <b>The delay tone is off:</b> the hotel has not set after how many minutes an order is late. Set it on the hotel computer:
+                UTILITY &gt; System Parameter &gt; SMS Feature &gt; Sound SMS &gt; &quot;Delay order in Minute&quot; and &quot;Repeat Delay order&quot;.
+              </div>
+            )}
             <div role="tablist" aria-label="Which orders" className="mt-3 grid grid-cols-2 gap-1 rounded-xl bg-[#d3d8e1] p-1">
               {[false, true].map((all) => (
                 <button
