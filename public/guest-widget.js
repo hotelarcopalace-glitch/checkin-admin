@@ -357,7 +357,7 @@
   }
   function renderWelcome() {
     if (!welBox) return;
-    var hotel = st.welHotel ? esc(st.welHotel) : ("+91 " + esc(mob10())); // no hotel tag on this link — show the guest's own number instead
+    var hotel = st.welHotel ? esc(st.welHotel) : "CHECKIN"; // no hotel tag on this link (the mobile number is never shown on the page)
     var items = [
       ["🔔", "Room rate / tariff & offers"],
       ["🛎️", "Check-in & Check-out updates"],
@@ -373,7 +373,7 @@
           (st.welAlready ? '<div class="already">Already logged in</div>' : "") +
           '<div class="chk">✓</div>' +
           '<div class="ty">Thank you for choosing<br>' + hotel + "</div>" +
-          '<div class="mob">📱 Logged in as <b>+91 ' + esc(mob10()) + "</b></div>" +
+          '<div class="mob">📱 Logged in</div>' +
           (st.welOtp ? '<div class="otp">🔐 OTP <b>' + esc(st.welOtp) + "</b></div>" : "") +
         "</div>" +
         '<div class="body"><div class="lead">You\'ll get notified about all of these:</div>' + li + "</div>" +
@@ -450,7 +450,7 @@
     var count = st.date ? st.messages.length : st.total;
     var dateSuffix = st.date ? ' <span class="ttldate">· ' + esc(dateLabel(st.date)) + "</span>" : "";
     var h = '<div class="sticktop">';
-    h += '<div class="top"><span class="ttl">Total SMS - ' + count + dateSuffix + '</span><span class="num">+91 ' + esc(mob10()) + "</span></div>";
+    h += '<div class="top"><span class="ttl">Total SMS - ' + count + dateSuffix + "</span></div>";
     var fso = ""; for (var fp = 8; fp <= 20; fp++) fso += '<option value="' + fp + '"' + (fp === getFs() ? " selected" : "") + ">" + fp + "px</option>";
     h += '<div class="filt"><input class="dt" type="date" id="cksmsdate" value="' + esc(st.date) + '"><select class="fsz" id="cksmsfs" aria-label="Text size">' + fso + '</select><button class="rf" data-a="refresh" title="Refresh">⟳</button>' + (st.date ? '<button class="clr" data-a="clear">Clear</button>' : "") + "</div>";
     h += "</div>";
@@ -475,7 +475,6 @@
     h += '<div class="ckrow"><input class="ckinp" id="pf" placeholder="First Name" value="' + esc(p.firstName || "") + '"><input class="ckinp" id="pl" placeholder="Last Name" value="' + esc(p.lastName || "") + '"></div>';
     h += '<input class="ckinp" id="pe" style="margin-top:10px" type="email" placeholder="Email Address" value="' + esc(p.email || "") + '">';
     h += '<input class="ckinp" id="po" style="margin-top:10px" maxlength="100" placeholder="Organization / Hotel name (optional)" value="' + esc(p.organization || "") + '">';
-    h += '<div class="ckrow" style="margin-top:10px"><span class="ckpre">🇮🇳 +91</span><input class="ckinp" value="' + esc(mob10()) + '" disabled></div>';
     h += '<div class="cklbl">Date of Birth</div>';
     h += '<div class="ckrow"><select class="ckinp" id="pm">' + opts(mm, cm, "MM") + '</select><select class="ckinp" id="pd">' + opts(dd, cd, "DD") + '</select><select class="ckinp" id="py">' + opts(yy, cy, "YYYY") + "</select></div>";
     if (st.err) h += '<div class="ckerr">' + esc(st.err) + "</div>";
@@ -744,8 +743,8 @@
     if (!st.loggedIn && !isStandalone()) { c.hidden = true; return; }
     c.hidden = false;
     if (st.loggedIn) {
-      var m = mob10(), org = (st.profile && st.profile.organization) || "", nm = org || "My account"; // the company, never the person's name
-      var sub = "+91 " + (m.length === 10 ? m.slice(0, 5) + " " + m.slice(5) : m);
+      var org = (st.profile && st.profile.organization) || "", nm = org || "My account"; // the company, never the person's name or number
+      var sub = "Tap to see your SMS";
       c.className = "acct";
       c.innerHTML = '<div class="av">' + esc(nm.charAt(0).toUpperCase()) + '</div><div class="who"><b>' + esc(nm) + "</b><span>" + esc(sub) + "</span>" + '</div><span class="live"><i></i>Logged in</span>';
       c.onclick = function () { showSms("messages"); };
