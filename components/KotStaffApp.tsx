@@ -267,6 +267,13 @@ function bandOf(min: number, d: number, r: number): number {
 
 type Tone = { ctx: AudioContext | null; wait: number };
 
+/**
+ * The alarm's service worker belongs to /kot, not to the whole site: Android's Chrome gives a notification to the
+ * installed app that opens the worker's address. The Staff KOT app opens only /kot, so with "/" the alarm went to
+ * Chrome (or to an installed "Checkin" site app) and the Staff KOT app's own alarm sound was never played.
+ */
+const PUSH_SCOPE = "/kot";
+
 /** Loud beeps: four for "Order Delay" (level 2), six higher ones for "Repeat Delay" (level 3). False when the phone would not play. */
 function playTone(t: Tone, level: number): boolean {
   const ctx = t.ctx;
@@ -554,11 +561,12 @@ export default function KotStaffApp({ code }: { code: string }) {
       }
       try {
         const fb = await import("@/lib/firebase-client");
-        const token = await fb.requestPushToken();
+        const token = await fb.requestPushToken(PUSH_SCOPE);
         const r = await call("push", JSON.stringify({ dev: devRef.current, token }));
         if (!r.ok) throw new Error(str(r.j?.error) || "This phone could not be registered. Try again.");
         pushRef.current = true;
         lsSet(K + ":push", "on");
+        lsSet(K + ":pushScope", PUSH_SCOPE);
         setPush("on");
         setPushMsg("");
       } catch (e) {
@@ -625,7 +633,7 @@ export default function KotStaffApp({ code }: { code: string }) {
   useEffect(() => {
     if (push !== "on" || !("serviceWorker" in navigator)) return;
     navigator.serviceWorker
-      .getRegistration("/")
+      .getRegistration(PUSH_SCOPE)
       .then((r) => r?.update())
       .catch(() => {});
   }, [push]);
@@ -655,7 +663,8 @@ export default function KotStaffApp({ code }: { code: string }) {
       setNet(true);
       setOnline(r.j.online === true);
       // the server does not hold this phone's notification token (it was restarted): give it again
-      if (pushRef.current && r.j.push === false) void pushRegister(false);
+      // also once for a phone that was registered before the alarm had its own scope (see PUSH_SCOPE)
+      if (pushRef.current && (r.j.push === false || lsGet(K + ":pushScope") !== PUSH_SCOPE)) void pushRegister(false);
       // the hotel computer's clock: "how long has this KOT been waiting" is counted on it, as its kitchen display does
       const clk = Number(r.j.clk);
       if (Number.isFinite(clk) && clk >= 0) clkRef.current = { sec: clk, at: Date.now() };
@@ -3257,7 +3266,15 @@ export default function KotStaffApp({ code }: { code: string }) {
                       let cls = "text-emerald-700";
                       let txt = "this phone showed it.";
                       let more = "No sound? Check the phone: notification sound of this app, volume, Do not disturb.";
-                      if (l.r === "") {
+                      const late = l.ack === true && l.ackAt > 0 ? l.ackAt - l.at : 0;
+                      if (l.r === "sent" && late > 60_000) {
+                        // sent in time, but the phone showed it only when it was woken
+                        cls = "text-red-700";
+                        txt = `this phone showed it ${Math.round(late / 60_000)} min late (at ${clock(Date.now() - (l.now - l.ackAt))}).`;
+                        more =
+                          "The phone held it back while it was idle: in the phone's Settings > Apps set Battery to Unrestricted for " +
+                          "Chrome and for Staff KOT (not Sleeping / Deep sleeping), and turn off Power saving / Data saver.";
+                      } else if (l.r === "") {
                         cls = "text-[#7a6f5c]";
                         txt = "being sent ...";
                         more = "";

@@ -23,11 +23,31 @@ function getApp() {
   return app;
 }
 
+/** A worker that was registered a moment ago is not active yet, and the phone gives no push address until it is. */
+function workerActive(reg: ServiceWorkerRegistration): Promise<void> {
+  if (reg.active) return Promise.resolve();
+  const w = reg.installing || reg.waiting;
+  if (!w) return Promise.resolve();
+  return new Promise((done) => {
+    const t = setTimeout(done, 8000);
+    w.addEventListener("statechange", () => {
+      if (w.state === "activated" || w.state === "redundant") {
+        clearTimeout(t);
+        done();
+      }
+    });
+  });
+}
+
 /**
  * Asks for notification permission, registers the service worker and returns
  * the FCM token for this browser. Throws a human-readable error on failure.
+ *
+ * scope = the part of the site the worker (and so its notifications) belongs to. Staff KOT passes "/kot": Android's
+ * Chrome hands a notification to the installed app that opens that address - with "/" it never reaches the Staff KOT
+ * app (it opens only /kot), and its own alarm sound is not played.
  */
-export async function requestPushToken(): Promise<string> {
+export async function requestPushToken(scope: string = "/"): Promise<string> {
   if (!firebaseReady()) throw new Error("Firebase is not configured on this site yet.");
   if (!(await isSupported())) throw new Error("This browser does not support push notifications.");
 
@@ -51,8 +71,9 @@ export async function requestPushToken(): Promise<string> {
   const params = new URLSearchParams(firebaseConfig as unknown as Record<string, string>);
   const registration = await navigator.serviceWorker.register(
     `/firebase-messaging-sw.js?${params.toString()}`,
-    { scope: "/" }
+    { scope }
   );
+  await workerActive(registration);
 
   const messaging: Messaging = getMessaging(getApp());
   const token = await getToken(messaging, { vapidKey, serviceWorkerRegistration: registration });
