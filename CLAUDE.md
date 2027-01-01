@@ -368,3 +368,15 @@ BuildKhata (`/build`, APK at `/downloads/BuildKhata.apk`) has its own users in `
 then asks for a new one. "Forgot your password?" sends an OTP to the saved mobile (table `build_otps`), and a
 right OTP clears the password and signs the user in. Do not press the old "Create tables + 5 users" button
 casually: it resets all five original passwords and re-activates switched-off users.
+
+## Online quotation `/quote` (added 1 Jan 2027)
+
+`app/quote/page.tsx` + `components/QuoteForm.tsx`: a hotel or restaurant fills in its details, ticks modules and
+downloads a PDF on the Informatic Tools letterhead (`lib/quote-assets/letterhead.jpg`, taken from the owner's
+own quotation). Modules, prices, GST and the printed terms are all in `lib/quote-catalog.ts`; keep the prices in
+step with the pricing table in `public/index.html`. `lib/quote-pdf.ts` draws the PDF with `pdf-lib` (English
+letters only). Tables `quotations` (modules and prices frozen per quotation) and `quotation_notes` were created
+by psql; also in `db/schema.sql`. Admin: `/mng-x7k9/quotations` (status, follow-up date, notes, download count).
+Training is **online only** (owner's choice). Open points the owner has not confirmed: AMC printed as a flat
+Rs. 12,500 (the homepage says 180 days warranty, then 50%), House Keeping at Rs. 5,000, and "valid up to
+31st March 2028" is a fixed date that needs changing later.
