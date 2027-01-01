@@ -5,6 +5,7 @@ const nextConfig: NextConfig = {
   // db/*.sql is read at runtime by the db-setup route, so keep it in the bundle.
   outputFileTracingIncludes: {
     "/api/admin/db-setup": ["./db/**"],
+    "/api/quote/[token]": ["./lib/quote-assets/**"],
   },
   // checkin.co.in shows the marketing site; the guest login lives on it as a
   // widget (public/guest-widget.js). Admin-guess URLs go home.

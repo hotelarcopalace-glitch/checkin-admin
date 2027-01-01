@@ -259,3 +259,34 @@ CREATE TABLE IF NOT EXISTS sync_hotels (
 ALTER TABLE sync_hotels ADD COLUMN IF NOT EXISTS mobile_hash TEXT;
 ALTER TABLE sync_hotels ADD COLUMN IF NOT EXISTS summary_at  TIMESTAMPTZ;
 
+
+-- Online quotations (checkin.co.in/quote): who asked for what, and the follow-up on each.
+-- items keeps the modules, prices and wording as they were on that day, so the PDF never changes later.
+CREATE TABLE IF NOT EXISTS quotations (
+  id               BIGSERIAL PRIMARY KEY,
+  token            TEXT          NOT NULL UNIQUE,
+  name             TEXT          NOT NULL,
+  contact_person   TEXT          NOT NULL DEFAULT '',
+  address          TEXT          NOT NULL,
+  city             TEXT          NOT NULL,
+  mobile           TEXT          NOT NULL,
+  email            TEXT          NOT NULL,
+  items            JSONB         NOT NULL,
+  total            NUMERIC(12,2) NOT NULL,
+  gst              NUMERIC(12,2) NOT NULL,
+  net              NUMERIC(12,2) NOT NULL,
+  status           TEXT          NOT NULL DEFAULT 'new',
+  follow_up_on     DATE,
+  downloads        INTEGER       NOT NULL DEFAULT 0,
+  last_download_at TIMESTAMPTZ,
+  created_at       TIMESTAMPTZ   NOT NULL DEFAULT NOW()
+);
+
+CREATE TABLE IF NOT EXISTS quotation_notes (
+  id           BIGSERIAL PRIMARY KEY,
+  quotation_id BIGINT      NOT NULL REFERENCES quotations(id) ON DELETE CASCADE,
+  note         TEXT        NOT NULL,
+  created_by   TEXT        NOT NULL,
+  created_at   TIMESTAMPTZ NOT NULL DEFAULT NOW()
+);
+CREATE INDEX IF NOT EXISTS quotation_notes_quotation_idx ON quotation_notes (quotation_id);
