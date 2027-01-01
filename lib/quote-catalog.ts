@@ -55,33 +55,51 @@ export const QUOTE_MODULES: QuoteModule[] = [
 
 export const GST_PERCENT = 18;
 
-const LICENCE_VALID_TILL = "31st March 2028";
-const AMC_CHARGES = "Rs. 12,500/-";
+export const AMC_PERCENT = 50;
 
-export const QUOTE_TERMS: { heading: string; text: string }[] = [
-  {
-    heading: "Warranty:",
-    text:
-      "License key will be issued after realization of complete payment before the due date of the Invoice, which " +
-      `will be valid up to ${LICENCE_VALID_TILL}. After this, it is required to pay ${AMC_CHARGES} annual ` +
-      "maintenance charges, which is essential, and a new License key will be issued.",
-  },
-  {
-    heading: "Annual Maintenance Contract:",
-    text:
-      `After ${LICENCE_VALID_TILL}, Annual Maintenance Charges will be ${AMC_CHARGES} of above price and GST as ` +
-      "applicable. If the software prices are changed, Annual Maintenance Charges can vary accordingly. After " +
-      "raising the Invoice of annual maintenance charges, it is required to clear the dues within the due date, and " +
-      "then a new License Key will be issued. Annual Maintenance includes 24 hours mobile or telephone support and, " +
-      "if required, onsite support will also be provided. Annual Maintenance is essential and includes FREE " +
-      "UPGRADES provided by our company, but this does not include any customized or additional development " +
-      "required by the user.",
-  },
-  {
-    heading: "Training & Support:",
-    text: "Staff training will be provided online. 24 hours online support will be provided.",
-  },
-];
+/**
+ * AMC runs April to March. It starts with the first 1st April that is MORE than six months after the purchase:
+ * a purchase from April to September pays from the coming April, a purchase from October to March skips the
+ * coming April and pays from the one after. Returns the year of that April. month is 1-12.
+ */
+export function firstAmcYear(year: number, month: number): number {
+  const financialYear = month >= 4 ? year : year - 1;
+  return month >= 4 && month <= 9 ? financialYear + 1 : financialYear + 2;
+}
+
+/** The printed terms. date (DD/MM/YYYY) is the quotation's date, taken as the date of purchase. */
+export function quoteTerms(date: string, total: number): { heading: string; text: string }[] {
+  const [, month, year] = date.split("/").map(Number);
+  const start = firstAmcYear(year, month);
+  const amc = `Rs. ${((total * AMC_PERCENT) / 100).toLocaleString("en-IN")}/-`;
+  return [
+    {
+      heading: "Warranty:",
+      text:
+        "License key will be issued after realization of complete payment before the due date of the Invoice, which " +
+        `will be valid up to 31st March ${start}. After this, it is required to pay the annual maintenance charges, ` +
+        "which is essential, and a new License key will be issued.",
+    },
+    {
+      heading: "Annual Maintenance Contract:",
+      text:
+        `Annual Maintenance Charges are ${AMC_PERCENT}% of the software price, for the year April to March: ${amc} ` +
+        "per year for the above modules, and GST as applicable. If the software is purchased more than six months " +
+        "before 1st April, the charges are payable from that April; otherwise from April of the next financial year. " +
+        `For a purchase on the date of this quotation, the first charges are for April ${start} to March ${start + 1}. ` +
+        "If the software prices are changed, Annual Maintenance Charges can vary accordingly. After raising the " +
+        "Invoice of annual maintenance charges, it is required to clear the dues within the due date, and then a new " +
+        "License Key will be issued. Annual Maintenance includes 24 hours mobile or telephone support and, if " +
+        "required, onsite support will also be provided. Annual Maintenance is essential and includes FREE UPGRADES " +
+        "provided by our company, but this does not include any customized or additional development required by " +
+        "the user.",
+    },
+    {
+      heading: "Training & Support:",
+      text: "Staff training will be provided online. 24 hours online support will be provided.",
+    },
+  ];
+}
 
 export function quoteTotals(modules: { price: number }[]) {
   const total = modules.reduce((sum, m) => sum + m.price, 0);

@@ -377,6 +377,8 @@ own quotation). Modules, prices, GST and the printed terms are all in `lib/quote
 step with the pricing table in `public/index.html`. `lib/quote-pdf.ts` draws the PDF with `pdf-lib` (English
 letters only). Tables `quotations` (modules and prices frozen per quotation) and `quotation_notes` were created
 by psql; also in `db/schema.sql`. Admin: `/mng-x7k9/quotations` (status, follow-up date, notes, download count).
-Training is **online only** (owner's choice). Open points the owner has not confirmed: AMC printed as a flat
-Rs. 12,500 (the homepage says 180 days warranty, then 50%), House Keeping at Rs. 5,000, and "valid up to
-31st March 2028" is a fixed date that needs changing later.
+Training is **online only** (owner's choice). **AMC rule (owner, 1 Jan 2027):** 50% of the software price per year,
+April to March; it starts from the first 1st April more than six months after purchase (bought April-September:
+the coming April; October-March: the April after; exactly six months, i.e. bought in October, counts as "after").
+`quoteTerms` / `firstAmcYear` in `lib/quote-catalog.ts` and the Warranty / AMC text under the homepage pricing
+table must say the same. Not confirmed by the owner: House Keeping at Rs. 5,000.

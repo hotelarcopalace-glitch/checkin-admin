@@ -1,7 +1,7 @@
 import { readFile } from "node:fs/promises";
 import path from "node:path";
 import { PDFDocument, StandardFonts, rgb, type PDFFont, type PDFPage } from "pdf-lib";
-import { GST_PERCENT, QUOTE_TERMS, quoteNumber, quoteTotals, rupees, type QuoteModule } from "./quote-catalog";
+import { GST_PERCENT, quoteNumber, quoteTerms, quoteTotals, rupees, type QuoteModule } from "./quote-catalog";
 
 export type QuotePdfData = {
   id: number | string;
@@ -136,7 +136,7 @@ export async function buildQuotePdf(q: QuotePdfData): Promise<Uint8Array> {
   }
 
   y -= 24;
-  for (const term of QUOTE_TERMS) {
+  for (const term of quoteTerms(q.date, total)) {
     const lines = wrap(term.text, font, SIZE, RIGHT - LEFT);
     if (y - LEAD * (lines.length + 1) < BOTTOM) newPage();
     text(term.heading, LEFT, y, bold, 11);
