@@ -85,6 +85,10 @@ export const KOT_TIMEOUT_MSG = "The hotel computer did not take the order. Tell 
 /* ------------------------------------------------------------------ types */
 
 export type KotItem = { c: string; q: number; m: string };
+/** A bill's rate for an item whose rate is 0 in the outlet: the waiter types it, as the cashier does on the hotel's bill screen. */
+export type KotRate = { c: string; r: string };
+/** An item of a bill that has no rate: the hotel program lists them when it refuses the bill, the phone asks their rates. */
+export type KotNoRate = { c: string; n: string; q: string };
 
 export type KotOrderIn = {
   /** the phone that sent it (kotCleanDev), when it wants the delay alarm of its KOTs as a notification; never given to the hotel */
@@ -127,6 +131,7 @@ export type KotOrderIn = {
   disc: string; // bill: the discount % to put on the bill (up to state.dmax, outlet flag E); "" = none
   gphone: string; // bill: the guest's mobile number (10 digits; outlet flag G, compulsory with flag N); "" = none. Passed on, never kept
   gname: string; // bill: the guest's name for the bill (outlet flag G); "" = none
+  rates: KotRate[]; // bill / direct bill: the rates typed on the phone for items whose rate is 0 in the outlet; none otherwise
   allow: string; // settle: the allowance (Rs.) given on the bill in this settlement (up to state.amax, outlet flag L); "" = none
   waiter: string;
   by: string;
@@ -138,7 +143,7 @@ export type KotOrderIn = {
 
 type Pending = KotOrderIn & { id: string; at: number };
 /** groom = the room of a guest's own order ("" for a staff phone's): a guest's phone is told only about its room's orders */
-type Finished = { cid: string; at: number; st: "done" | "fail"; kot: string; msg: string; amt: string; tbl: string; auto: boolean; groom: string };
+type Finished = { cid: string; at: number; st: "done" | "fail"; kot: string; msg: string; amt: string; tbl: string; auto: boolean; groom: string; rate?: KotNoRate[] };
 
 /**
  * A guest's order from a table's QR (kotTableAsk). It is NOT an order for the hotel yet: a waiter's phone lists it
@@ -305,6 +310,20 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A table shift has no items";
   }
   if (settle && (bill || !table)) return "A settlement from the phone is only for a table's bill";
+  // a bill (or a direct bill) may bring the rates of items that have none in the outlet
+  const rates: KotRate[] = [];
+  if (r.rates !== undefined) {
+    if (!Array.isArray(r.rates) || r.rates.length > 40) return "Bad order";
+    for (const v of r.rates as unknown[]) {
+      if (typeof v !== "object" || v === null || Array.isArray(v)) return "Bad order";
+      const c = clean((v as { c?: unknown }).c, 8);
+      if (!c || !KOT_ID_RE.test(c)) return "Bad order";
+      const rt = clean((v as { r?: unknown }).r, 10);
+      if (!rt || !/^[0-9]{1,6}(\.[0-9]{1,2})?$/.test(rt) || !(Number(rt) > 0)) return "Type the rate of each item that has none";
+      if (!rates.some((x) => x.c === c)) rates.push({ c, r: rt });
+    }
+    if (rates.length > 0 && !(bill || direct)) return "Bad order";
+  }
   if (direct && (bill || settle || shift || deliver || r.compl === true || hcIn !== "" || paxIn !== "")) return "Bad order";
   const waiter = clean(r.waiter, 8);
   if (waiter === null || (waiter !== "" && !KOT_ID_RE.test(waiter))) return "Bad waiter";
@@ -312,7 +331,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
   if (by === null) return "The staff name is too long or has letters other than English";
   const note = cleanText(r.note, 25); // goes into one item's remark on the KOT (25 letters)
   if (note === null) return "The note is too long or has letters other than English";
-  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", gphone: "", gname: "", allow: "", hc: "", shift: false, to: "", kot: "", deliver: false, lines: [] as string[], direct: false };
+  const none = { settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "", croom: "", disc: "", gphone: "", gname: "", allow: "", hc: "", shift: false, to: "", kot: "", deliver: false, lines: [] as string[], direct: false, rates: [] as KotRate[] };
   if (settle) {
     if (r.items !== undefined && (!Array.isArray(r.items) || r.items.length > 0)) return "A settlement has no items";
     const pm = clean(r.pm, 1);
@@ -355,7 +374,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     return {
       cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: false, waiter, by, items: [], note: "",
       settle: true, pm, pc: pc.toUpperCase(), txn: noRef ? "" : txn, rrn: noRef ? "" : rrn, chq: pm === "2" ? chq : "", amt, recv, croom: croom.toUpperCase(),
-      disc: "", gphone: "", gname: "", allow, compl: false, hc: "", shift: false, to: "", kot: "", deliver: false, lines: [], guest: false, direct: false,
+      disc: "", gphone: "", gname: "", rates: [], allow, compl: false, hc: "", shift: false, to: "", kot: "", deliver: false, lines: [], guest: false, direct: false,
     };
   }
   if (deliver) {
@@ -376,7 +395,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     if (gphone === null || (gphone !== "" && (!/^[0-9]{10}$/.test(gphone) || /^(.)\1{9}$/.test(gphone)))) return "Type the guest's 10 digit mobile number";
     const gname = cleanText(r.gname, 30);
     if (gname === null) return "The guest's name is too long or has letters other than English";
-    return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: true, waiter, by, items: [], note: "", ...none, disc, gphone, gname, compl: false, guest: false };
+    return { cid: r.cid, outlet, room: "", table: table.toUpperCase(), pax: "", bill: true, waiter, by, items: [], note: "", ...none, disc, gphone, gname, rates, compl: false, guest: false };
   }
   if (!Array.isArray(r.items) || r.items.length < 1 || r.items.length > 40) return "Between 1 and 40 items in one order";
   const items: KotItem[] = [];
@@ -410,7 +429,7 @@ export function kotCleanOrder(raw: unknown): KotOrderIn | string {
     const gname = cleanText(r.gname, 30);
     if (gname === null) return "The guest's name is too long or has letters other than English";
     if (r.compl === true) return "Bad order";
-    return { cid: r.cid, outlet, room: "", table: "", pax: "", bill: false, waiter, by, items, note, ...none, disc, gphone, gname, compl: false, guest: false, direct: true };
+    return { cid: r.cid, outlet, room: "", table: "", pax: "", bill: false, waiter, by, items, note, ...none, disc, gphone, gname, rates, compl: false, guest: false, direct: true };
   }
   return { cid: r.cid, outlet, room, table: table.toUpperCase(), pax, bill: false, waiter, by, items, note, ...none, compl, croom, hc: hcIn.toUpperCase(), guest: false };
 }
@@ -811,7 +830,7 @@ export function kotOrders(code: string): { needState: boolean; orders: KotOrderO
     orders.push({
       id: o.id, cid: o.cid, age: Math.max(0, Math.round((now - o.at) / 1000)),
       outlet: o.outlet, room: o.room, table: o.table, pax: o.pax, bill: o.bill, waiter: o.waiter, by: o.by, items: o.items, note: o.note,
-      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, gphone: o.gphone, gname: o.gname, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to, kot: o.kot, deliver: o.deliver, lines: o.lines, guest: o.guest, direct: o.direct,
+      settle: o.settle, pm: o.pm, pc: o.pc, txn: o.txn, rrn: o.rrn, chq: o.chq, amt: o.amt, recv: o.recv, croom: o.croom, disc: o.disc, gphone: o.gphone, gname: o.gname, allow: o.allow, compl: o.compl, hc: o.hc, shift: o.shift, to: o.to, kot: o.kot, deliver: o.deliver, lines: o.lines, guest: o.guest, direct: o.direct, rates: o.rates,
     });
   }
   return { needState: h.state === null, orders };
@@ -859,7 +878,7 @@ export function kotSetClock(code: string, tm: string) {
 }
 
 /** tbl = for a direct bill: the table the hotel program put it on ("" otherwise) */
-export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string; amt: string; tbl: string };
+export type KotResultIn = { id: string; ok: boolean; kot: string; msg: string; amt: string; tbl: string; rate: KotNoRate[] };
 
 /** Validates the results the hotel posts; returns the cleaned list or an error text. */
 export function kotCleanResults(raw: unknown): KotResultIn[] | string {
@@ -879,7 +898,20 @@ export function kotCleanResults(raw: unknown): KotResultIn[] | string {
     if (amt === null || (amt !== "" && !/^[0-9]{1,10}(\.[0-9]{1,2})?$/.test(amt))) return `Result ${i + 1}: bad amount`;
     const tbl = clean(r.tbl, 3);
     if (tbl === null || (tbl !== "" && !KOT_TABLE_RE.test(tbl))) return `Result ${i + 1}: bad table`;
-    out.push({ id: r.id, ok: r.ok, kot, msg, amt, tbl: tbl.toUpperCase() });
+    // a bill refused for items that have no rate: their codes, names and quantities, for the phone to ask the rates
+    const rate: KotNoRate[] = [];
+    if (r.rate !== undefined) {
+      if (!Array.isArray(r.rate) || r.rate.length > 20) return `Result ${i + 1}: bad rate list`;
+      for (const v of r.rate as unknown[]) {
+        if (typeof v !== "object" || v === null || Array.isArray(v)) return `Result ${i + 1}: bad rate list`;
+        const c = clean((v as { c?: unknown }).c, 8);
+        const n = clean((v as { n?: unknown }).n, 40);
+        const q = clean((v as { q?: unknown }).q, 10);
+        if (!c || !KOT_ID_RE.test(c) || n === null || q === null || (q !== "" && !/^[0-9]{1,6}(\.[0-9]{1,3})?$/.test(q))) return `Result ${i + 1}: bad rate list`;
+        rate.push({ c, n, q });
+      }
+    }
+    out.push({ id: r.id, ok: r.ok, kot, msg, amt, tbl: tbl.toUpperCase(), rate: r.ok ? [] : rate });
   }
   return out;
 }
@@ -906,7 +938,7 @@ export function kotPutResults(code: string, results: KotResultIn[]) {
     }
     h.pending.delete(r.id);
     h.finished.delete(r.id);
-    h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, amt: r.amt, tbl: r.tbl, auto: false, groom });
+    h.finished.set(r.id, { cid, at: now, st: r.ok ? "done" : "fail", kot: r.kot, msg: r.msg, amt: r.amt, tbl: r.tbl, auto: false, groom, ...(r.rate.length > 0 ? { rate: r.rate } : {}) });
   }
   expire(h, now);
 }
@@ -1050,7 +1082,7 @@ export function kotPutOrder(code: string, o: KotOrderIn): { id: string } | { err
   return { id };
 }
 
-export type KotStatus = { id: string; st: "wait" | "done" | "fail" | "lost"; kot: string; msg: string; amt: string; tbl: string };
+export type KotStatus = { id: string; st: "wait" | "done" | "fail" | "lost"; kot: string; msg: string; amt: string; tbl: string; rate?: KotNoRate[] };
 
 /** For a phone: what became of its orders. An id nobody knows (server restarted) is "lost". */
 export function kotStatus(code: string, ids: string[]): { online: boolean; orders: KotStatus[] } {
@@ -1060,7 +1092,7 @@ export function kotStatus(code: string, ids: string[]): { online: boolean; order
   if (h) expire(h, now);
   const orders = ids.map((id): KotStatus => {
     const f = h?.finished.get(id);
-    if (f) return { id, st: f.st, kot: f.kot, msg: f.msg, amt: f.amt, tbl: f.tbl };
+    if (f) return { id, st: f.st, kot: f.kot, msg: f.msg, amt: f.amt, tbl: f.tbl, ...(f.rate ? { rate: f.rate } : {}) };
     if (h?.pending.has(id)) return { id, st: "wait", kot: "", msg: "", amt: "", tbl: "" };
     return { id, st: "lost", kot: "", msg: "", amt: "", tbl: "" };
   });
@@ -1161,7 +1193,7 @@ export function kotGuestOrder(code: string, token: string, raw: unknown): { id: 
   const res = kotPutOrder(code, {
     cid: r.cid, outlet, room, table: "", pax: "", bill: false, settle: false, pm: "", pc: "", txn: "", rrn: "", chq: "", amt: "", recv: "",
     croom: "", compl: false, shift: false, to: "", kot: "", deliver: false, lines: [], hc: "", disc: "", gphone: "", gname: "", allow: "",
-    waiter: "", by: "GUEST", items, note, guest: true, direct: false,
+    waiter: "", by: "GUEST", items, note, guest: true, direct: false, rates: [],
   });
   if ("id" in res) {
     hits.push(now);

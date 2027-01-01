@@ -10,7 +10,8 @@ export const dynamic = "force-dynamic";
  *
  * POST /api/kot/<code>/result   header X-Hotel-Key
  *        {"results":[{"id":"..","ok":true|false,"kot":"<KOT no(s). or bill no., up to 40>","msg":"<up to 120>",
- *                     "amt":"<a bill's net amount, optional>"}]}
+ *                     "amt":"<a bill's net amount, optional>",
+ *                     "rate":[{"c":"<item code>","n":"<name>","q":"<qty>"}]  (optional: a bill refused for items without a rate)}]}
  *                                                                     -> {"ok":true}
  * Each order moves from pending to finished (kept 12 hours for the phone to read).
  */

@@ -103,6 +103,7 @@ type OrderBody = {
   disc?: string; // bill: the discount % to put on it ("" = none)
   gphone?: string; // bill: the guest's mobile number (10 digits; "" = none). Never kept on the phone
   gname?: string; // bill: the guest's name ("" = none)
+  rates?: { c: string; r: string }[]; // bill / direct bill: the rates typed here for items that have no rate in the outlet
   allow?: string; // settle: the allowance (Rs.) given in this settlement ("" = none)
   req?: string; // a table's KOT that answers a guest's request from the table's QR: the request's id
   waiter: string;
@@ -126,7 +127,11 @@ type Rec = {
   sft?: string; // a table shift: the table it went to
   sk?: string; // a shift of one KOT: its number. A delivery: the KOT delivered
   dlv?: string; // a delivery (order clearance): "all" = the whole KOT, or how many of its lines ("2")
+  rt?: NoRate[]; // a bill the hotel computer refused for items that have no rate: those items, to type their rates
 };
+
+/** An item of a bill that has no rate in the outlet: its code, name and quantity. */
+type NoRate = { c: string; n: string; q: string };
 
 /** "Cash", "Card VISA", "e-Wallet Paytm" ... */
 /** A room with KOTs that are not billed yet. */
@@ -418,6 +423,10 @@ export default function KotStaffApp({ code }: { code: string }) {
   const stateBusy = useRef(false);
   const statusBusy = useRef(false);
   const tryRef = useRef<{ sig: string; cid: string } | null>(null); // the order not yet answered
+  // the last bill / direct bill as it was sent: sent again with the rates when the hotel computer asks for them.
+  // Kept in memory only (it may carry the guest's mobile number).
+  const [rateBase, setRateBase] = useState<{ cid: string; base: Omit<OrderBody, "cid"> } | null>(null);
+  const [rateIn, setRateIn] = useState<Record<string, string>>({}); // item code -> the rate typed for it
 
   // the KOTs waiting in the kitchen ("Status"): which of them this phone sent, the hotel computer's clock, the delay tone
   const [mine, setMine] = useState<Mine[]>([]);
@@ -707,9 +716,15 @@ export default function KotStaffApp({ code }: { code: string }) {
       if (!r.ok || !r.j) return;
       setNet(true);
       setOnline(r.j.online === true);
-      const got = new Map<string, { st: string; kot: string; msg: string; amt: string; tbl: string }>();
+      const got = new Map<string, { st: string; kot: string; msg: string; amt: string; tbl: string; rt: NoRate[] }>();
       for (const o of Array.isArray(r.j.orders) ? (r.j.orders as Record<string, unknown>[]) : []) {
-        if (o && typeof o.id === "string" && o.st !== "wait") got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg), amt: str(o.amt), tbl: str(o.tbl) });
+        if (!o || typeof o.id !== "string" || o.st === "wait") continue;
+        // a bill refused for items without a rate: the hotel computer lists them
+        const rt = (Array.isArray(o.rate) ? (o.rate as Record<string, unknown>[]) : [])
+          .map((x) => ({ c: str(x?.c), n: str(x?.n), q: Number(str(x?.q)) > 0 ? String(Number(str(x?.q))) : "" }))
+          .filter((x) => ID_RE.test(x.c))
+          .slice(0, 20);
+        got.set(o.id, { st: str(o.st), kot: str(o.kot), msg: str(o.msg), amt: str(o.amt), tbl: str(o.tbl), rt });
       }
       if (got.size === 0) return;
       // the hotel sends its tables and its kitchen list again right after an order: fetch them soon, not at the next round
@@ -718,7 +733,7 @@ export default function KotStaffApp({ code }: { code: string }) {
         list.map((x) => {
           const o = x.st === "wait" ? got.get(x.id) : undefined;
           if (!o) return x;
-          if (o.st === "done" || o.st === "fail") return { ...x, st: o.st, kot: o.kot, msg: o.msg, amt: o.amt || undefined, dtb: x.dir && o.tbl ? o.tbl : undefined, body: undefined };
+          if (o.st === "done" || o.st === "fail") return { ...x, st: o.st, kot: o.kot, msg: o.msg, amt: o.amt || undefined, dtb: x.dir && o.tbl ? o.tbl : undefined, body: undefined, rt: o.st === "fail" && o.rt.length > 0 ? o.rt : undefined };
           return { ...x, st: "lost" }; // the server does not know it any more: it can be sent again
         })
       );
@@ -920,6 +935,8 @@ export default function KotStaffApp({ code }: { code: string }) {
   const counterTxt = orList(counterList);
   const counterTxtPart = orList(["Part payment", ...counterList.map((x) => x.charAt(0).toLowerCase() + x.slice(1))]);
   const active = recent.find((r) => r.cid === activeCid);
+  // the bill on screen was refused only for items without a rate, and this page still holds it: ask the rates
+  const askRate = !!active && active.st === "fail" && !!active.rt && active.rt.length > 0 && rateBase?.cid === active.cid && !(active.dir && active.dtb);
 
   // the order got its answer: the next Send is a new order with a new id
   useEffect(() => {
@@ -1306,6 +1323,8 @@ export default function KotStaffApp({ code }: { code: string }) {
     setNotice("");
     setActiveCid(cid);
     go("sent");
+    setRateBase(isDir ? { cid, base } : null);
+    setRateIn({});
     void post({ cid, ...base });
     if (hcRec) {
       const hcn = hcRec.n;
@@ -1328,8 +1347,32 @@ export default function KotStaffApp({ code }: { code: string }) {
     setNotice("");
     setActiveCid(cid);
     go("sent");
+    setRateBase({ cid, base });
+    setRateIn({});
     void post({ cid, ...base });
     if (isDisc) setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn: `Discount ${discN}%` } : r)));
+  };
+
+  /*
+   * The hotel computer refused a bill because items on it have no rate in the outlet (on its own bill screen the cashier
+   * types such a rate). The waiter types the rates here and the same bill goes again with them, as a new order.
+   */
+  const rateOk = (v: string | undefined) => !!v && /^[0-9]{1,6}(\.[0-9]{1,2})?$/.test(v) && Number(v) > 0;
+  const sendRates = (rec: Rec) => {
+    const kept = rateBase;
+    if (!rec.rt || rec.rt.length === 0 || !kept || kept.cid !== rec.cid) return;
+    if (!rec.rt.every((x) => rateOk(rateIn[x.c]))) return;
+    const typed = rec.rt.map((x) => ({ c: x.c, r: rateIn[x.c] }));
+    const base = { ...kept.base, rates: [...(kept.base.rates ?? []).filter((x) => !typed.some((y) => y.c === x.c)), ...typed] };
+    const cid = newCid();
+    const pmn = rec.pmn;
+    tryRef.current = null;
+    setRateBase({ cid, base });
+    setRateIn({});
+    setNotice("");
+    setActiveCid(cid);
+    void post({ cid, ...base });
+    if (pmn) setRecent((list) => list.map((r) => (r.cid === cid ? { ...r, pmn } : r)));
   };
 
   /** "Delivered": the whole waiting KOT (no lines) or the ticked lines of it. The hotel releases the KOT once all its lines are delivered. */
@@ -3197,6 +3240,13 @@ export default function KotStaffApp({ code }: { code: string }) {
                 )}
                 {active.msg && <p className="mt-3 rounded-xl bg-white px-3 py-2 text-[15px] font-semibold text-[#8c2f1f]">{active.msg}</p>}
               </section>
+            ) : active.st === "fail" && askRate ? (
+              // not a failure to worry about: the bill only waits for the rates typed below
+              <section role="status" className="rounded-2xl bg-[#fff4d6] p-5 text-center shadow-sm ring-1 ring-[#e8c877]">
+                <h2 className="text-[22px] font-bold leading-tight text-[#6b4a0c]">Rate needed for the bill</h2>
+                <p className="mt-1 text-[16px] font-semibold text-[#6b4a0c]">{whereOf(active)}</p>
+                <p className="mt-2 text-[14.5px] text-[#5f5544]">Nothing is billed yet. Type the rate below and the bill is made.</p>
+              </section>
             ) : active.st === "fail" ? (
               <section role="alert" className="rounded-2xl bg-red-600 p-6 text-center text-white shadow-sm">
                 <h2 className="text-[24px] font-bold leading-tight">{active.sft ? (active.sk ? "KOT not shifted" : "Table not shifted") : active.stl ? "Bill not settled" : active.bill ? "Bill not made" : "KOT not saved"}</h2>
@@ -3305,6 +3355,48 @@ export default function KotStaffApp({ code }: { code: string }) {
               </>
             ) : (
               <>
+                {active && askRate && active.rt && (
+                  <section className={`${CARD} mt-4`}>
+                    <h3 className="text-[18px] font-bold leading-tight text-[#241d12]">Type the rate</h3>
+                    <p className="mt-1 text-[14px] text-[#5f5544]">
+                      {active.rt.length === 1 ? "This item has no rate in this outlet." : "These items have no rate in this outlet."} Type the rate of one piece; the bill is made with it.
+                    </p>
+                    {active.rt.map((x) => {
+                      const v = rateIn[x.c] ?? "";
+                      return (
+                        <label key={x.c} className="mt-3 block text-left">
+                          <span className="text-[15px] font-semibold text-[#241d12]">
+                            {x.n || "Item"}
+                            {x.q ? <span className="font-medium text-[#5f5544]"> &times; {x.q}</span> : null}
+                          </span>
+                          <input
+                            value={v}
+                            onChange={(e) => {
+                              const t = (e.target.value.replace(/[^0-9.]/g, "").match(/^[0-9]{0,6}(\.[0-9]{0,2})?/) ?? [""])[0];
+                              setRateIn((m) => ({ ...m, [x.c]: t }));
+                            }}
+                            inputMode="decimal"
+                            autoComplete="off"
+                            placeholder="Rate"
+                            aria-label={`Rate of ${x.n || "the item"}`}
+                            className={`${INPUT} mt-1 text-[20px] font-bold tabular-nums`}
+                          />
+                          {rateOk(v) && Number(x.q) > 0 && (
+                            <span className="mt-1 block text-[13.5px] font-medium text-[#7a5410]">Amount {money(Number(v) * Number(x.q))}</span>
+                          )}
+                        </label>
+                      );
+                    })}
+                    <button
+                      type="button"
+                      disabled={!active.rt.every((x) => rateOk(rateIn[x.c]))}
+                      onClick={() => sendRates(active)}
+                      className={`${BTN_GOLD} mt-4 py-4 text-[19px]`}
+                    >
+                      Make the bill
+                    </button>
+                  </section>
+                )}
                 {active?.st === "fail" && active.dir && active.dtb && tblMode && active.o === curOutlet && (
                   <button
                     type="button"
