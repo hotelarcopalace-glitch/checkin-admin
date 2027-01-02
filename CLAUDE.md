@@ -382,3 +382,12 @@ April to March; it starts from the first 1st April more than six months after pu
 the coming April; October-March: the April after; exactly six months, i.e. bought in October, counts as "after").
 `quoteTerms` / `firstAmcYear` in `lib/quote-catalog.ts` and the Warranty / AMC text under the homepage pricing
 table must say the same. Not confirmed by the owner: House Keeping at Rs. 5,000.
+
+## Demo video page (/demo, added 2 Jan 2027)
+
+`public/demo.html` (rewrite `/demo` in `next.config.ts`) plays `public/media/checkin-demo.mp4` (8 min 12 s, about
+30 MB, English narration) with chapter buttons, a "Send on WhatsApp" share link and Open Graph tags (poster
+`public/images/demo-poster.jpg`) so a pasted link shows a preview. The homepage hero has a "Watch the demo video"
+button. The video is made on the owner's PC (`D:\CHECKIN\DEMO`, scripts in `DEMO\src`); before copying a new render
+here, move its `moov` atom to the front (fast start) so phones start playing at once. The file is in git, so every
+new render adds about 30 MB to the history: replace it only when the video really changes.

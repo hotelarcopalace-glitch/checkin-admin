@@ -1,0 +1,164 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>CHECKIN Hotel Software - Demo Video</title>
+<meta name="description" content="Watch CHECKIN in 8 minutes: guest check-in, restaurant KOT and billing, room service, check-out and the daily reports.">
+<link rel="canonical" href="https://checkin.co.in/demo">
+<meta property="og:type" content="video.other">
+<meta property="og:site_name" content="CHECKIN Hotel Software">
+<meta property="og:title" content="CHECKIN Hotel Software - Demo Video">
+<meta property="og:description" content="Watch CHECKIN in 8 minutes: guest check-in, restaurant KOT and billing, room service, check-out and the daily reports.">
+<meta property="og:url" content="https://checkin.co.in/demo">
+<meta property="og:image" content="https://checkin.co.in/images/demo-poster.jpg">
+<meta property="og:image:width" content="1280">
+<meta property="og:image:height" content="720">
+<meta name="twitter:card" content="summary_large_image">
+<link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
+<meta name="theme-color" content="#5E1B22">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Fraunces:opsz,wght@9..144,500;9..144,600;9..144,700&family=Figtree:wght@400;500;600;700&display=swap">
+<style>
+  :root{
+    --maroon:#5E1B22; --maroon-deep:#431016;
+    --gold:#E0952A; --gold-bright:#EF9F27; --gold-soft:#F1CB86; --gold-deep:#A9660F;
+    --cream:#FBF4E8; --ink:#2C231B; --muted:#7C6A55; --line:#E7D9BF;
+    --display:"Fraunces",Georgia,"Times New Roman",serif;
+    --body:"Figtree",system-ui,-apple-system,Segoe UI,Roboto,sans-serif;
+  }
+  *{box-sizing:border-box;margin:0;padding:0}
+  body{font-family:var(--body);color:var(--ink);background:var(--cream);line-height:1.6;-webkit-font-smoothing:antialiased}
+  a{color:inherit;text-decoration:none}
+  .wrap{max-width:1040px;margin:0 auto;padding:0 20px}
+  header{background:#fff;border-bottom:1px solid var(--line)}
+  .top{display:flex;align-items:center;justify-content:space-between;gap:14px;padding-top:12px;padding-bottom:12px}
+  .top img{height:46px;width:auto;border-radius:8px;display:block}
+  .top .call{font-family:var(--display);font-weight:600;color:var(--maroon);font-size:1.05rem;white-space:nowrap}
+  .top .call small{display:block;font-family:var(--body);font-weight:600;font-size:.66rem;letter-spacing:.16em;text-transform:uppercase;color:var(--gold-deep)}
+  .stage{background:radial-gradient(120% 130% at 85% 0%,#7A2A31 0%,var(--maroon) 42%,var(--maroon-deep) 100%);color:#fff;padding:30px 0 38px}
+  .eyebrow{font-size:.72rem;font-weight:600;letter-spacing:.18em;text-transform:uppercase;color:var(--gold-soft)}
+  h1{font-family:var(--display);font-weight:600;line-height:1.1;font-size:clamp(1.6rem,4.2vw,2.5rem);margin:8px 0 6px;text-wrap:balance}
+  .lead{color:#EBD9C2;max-width:60ch;margin-bottom:20px}
+  .player{background:#000;border-radius:14px;overflow:hidden;box-shadow:0 26px 60px -28px rgba(0,0,0,.8);border:1px solid rgba(241,203,134,.35)}
+  video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#14151f}
+  .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
+  .chips button{font:inherit;font-size:.86rem;font-weight:600;color:#fff;background:rgba(251,244,232,.08);border:1px solid rgba(241,203,134,.45);border-radius:999px;padding:.42rem .85rem;cursor:pointer}
+  .chips button:hover,.chips button.on{background:var(--gold);color:#3a1e05;border-color:transparent}
+  .chips button span{opacity:.75;font-weight:500;margin-left:.35rem}
+  .below{padding:30px 0 46px}
+  .grid{display:grid;grid-template-columns:1.2fr 1fr;gap:26px;align-items:start}
+  .card{background:#fff;border:1px solid var(--line);border-radius:16px;padding:22px}
+  h2{font-family:var(--display);font-weight:600;color:var(--maroon);font-size:1.3rem;margin-bottom:10px}
+  ul{list-style:none}
+  li{padding:.36rem 0 .36rem 1.5rem;position:relative}
+  li::before{content:"";position:absolute;left:0;top:.82rem;width:9px;height:9px;border-radius:50%;background:var(--gold)}
+  .btns{display:flex;flex-wrap:wrap;gap:10px;margin-top:6px}
+  .btn{display:inline-flex;align-items:center;gap:.5rem;font-weight:600;font-size:.95rem;padding:.72rem 1.2rem;border-radius:999px;border:1.5px solid transparent;cursor:pointer;font-family:inherit}
+  .btn svg{width:18px;height:18px;flex:none}
+  .btn-gold{background:linear-gradient(180deg,var(--gold-bright),var(--gold));color:#3a1e05}
+  .btn-wa{background:#1FA855;color:#fff}
+  .btn-line{border-color:var(--gold);color:var(--maroon);background:#fff}
+  .note{color:var(--muted);font-size:.86rem;margin-top:12px}
+  footer{background:var(--maroon-deep);color:#D9C4AE;text-align:center;padding:20px;font-size:.88rem}
+  footer a{color:var(--gold-soft)}
+  @media(max-width:760px){
+    .grid{grid-template-columns:1fr}
+    .top img{height:38px}
+    .stage{padding:22px 0 28px}
+    .wrap{padding:0 14px}
+  }
+</style>
+</head>
+<body>
+<header>
+  <div class="wrap top">
+    <a href="/" aria-label="CHECKIN home"><img src="/images/checkin-logo.png" alt="CHECKIN" width="233" height="68"></a>
+    <a class="call" href="tel:+919351449441"><small>Call us</small>+91-93514-49441</a>
+  </div>
+</header>
+
+<main>
+  <section class="stage">
+    <div class="wrap">
+      <p class="eyebrow">Demo video &middot; 8 minutes</p>
+      <h1>See CHECKIN at work</h1>
+      <p class="lead">One guest, from check-in to check-out: registration, advance, restaurant and room-service billing, the final invoice and the reports an owner reads every day.</p>
+      <div class="player">
+        <video id="v" controls playsinline preload="metadata" poster="/images/demo-poster.jpg">
+          <source src="/media/checkin-demo.mp4" type="video/mp4">
+          Your browser cannot play this video. <a href="/media/checkin-demo.mp4">Download the video</a>.
+        </video>
+      </div>
+      <div class="chips" id="chips" aria-label="Jump to a chapter">
+        <button type="button" data-t="7">Main menu<span>0:07</span></button>
+        <button type="button" data-t="31">Check-in<span>0:31</span></button>
+        <button type="button" data-t="116">Advance receipt<span>1:56</span></button>
+        <button type="button" data-t="160">Restaurant KOT &amp; bill<span>2:40</span></button>
+        <button type="button" data-t="241">Room service<span>4:01</span></button>
+        <button type="button" data-t="304">Check-out<span>5:04</span></button>
+        <button type="button" data-t="381">Reports<span>6:21</span></button>
+      </div>
+    </div>
+  </section>
+
+  <section class="below">
+    <div class="wrap grid">
+      <div class="card">
+        <h2>What the video shows</h2>
+        <ul>
+          <li>Guest check-in with mobile number, company GSTIN, Aadhaar QR and ID photo</li>
+          <li>Advance receipt, adjusted by itself in the final bill</li>
+          <li>Restaurant KOT, bill with GST and settlement by cash, card or UPI</li>
+          <li>Room service posted to the guest's room account</li>
+          <li>Check-out invoice on paper, PDF, WhatsApp or email</li>
+          <li>Daily reports: cash summary, KOT listing, item-wise sale, MIS</li>
+        </ul>
+      </div>
+      <div class="card">
+        <h2>Want to see it on your own data?</h2>
+        <p>We will show CHECKIN on your computer, free of charge.</p>
+        <div class="btns" style="margin-top:14px">
+          <a class="btn btn-gold" href="tel:+919351449441">Call 93514-49441</a>
+          <a class="btn btn-line" href="/quote">Get a quotation</a>
+        </div>
+        <h2 style="margin-top:22px">Share this video</h2>
+        <div class="btns">
+          <a class="btn btn-wa" id="wa" target="_blank" rel="noopener" href="https://wa.me/?text=CHECKIN%20Hotel%20Software%20-%20demo%20video%20(8%20minutes)%3A%20https%3A%2F%2Fcheckin.co.in%2Fdemo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 11.5a8.5 8.5 0 0 1-12.6 7.4L3 20l1.2-5.1A8.5 8.5 0 1 1 21 11.5z"/></svg>Send on WhatsApp</a>
+          <button class="btn btn-line" id="copy" type="button">Copy link</button>
+        </div>
+        <p class="note" id="copied" hidden>Link copied: https://checkin.co.in/demo</p>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>CHECKIN &middot; Informatic Tools, Jaipur &middot; <a href="/">checkin.co.in</a></footer>
+
+<script>
+(function(){
+  var v=document.getElementById('v'), chips=document.getElementById('chips');
+  var bs=[].slice.call(chips.querySelectorAll('button'));
+  chips.addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b) return;
+    v.currentTime=+b.getAttribute('data-t');
+    var p=v.play(); if(p&&p.catch) p.catch(function(){});
+  });
+  v.addEventListener('timeupdate',function(){
+    var on=null;
+    bs.forEach(function(b){ if(v.currentTime>=+b.getAttribute('data-t')) on=b; });
+    bs.forEach(function(b){ b.classList.toggle('on',b===on); });
+  });
+  var link='https://checkin.co.in/demo';
+  document.getElementById('copy').addEventListener('click',function(){
+    var note=document.getElementById('copied');
+    var show=function(ok){ note.textContent=(ok?'Link copied: ':'Copy this link: ')+link; note.hidden=false; };
+    if(navigator.clipboard&&navigator.clipboard.writeText){ navigator.clipboard.writeText(link).then(function(){show(true)},function(){show(false)}); }
+    else { show(false); }
+  });
+})();
+</script>
+</body>
+</html>

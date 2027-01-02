@@ -12,6 +12,8 @@ const nextConfig: NextConfig = {
   async rewrites() {
     return [
       { source: "/", destination: "/index.html" },
+      // The demo video page (a link the owner sends on WhatsApp).
+      { source: "/demo", destination: "/demo.html" },
       // The guest SMS-notifications view has its own URL; it renders on the same
       // page (the widget opens the SMS view when the path is /sms).
       { source: "/sms", destination: "/index.html" },
