@@ -44,6 +44,10 @@ const B32 = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 const LS_HOTELS = "ckowner.hotels.v1";
 const LS_ACTIVE = "ckowner.active.v1";
 const LS_DATA = "ckowner.data.v1.";
+/** Booking requests this phone has sent and not yet cleared: only the request id, dates and room count (no guest details). */
+const LS_BOOK = "ckowner.book.v1.";
+/** The server drops a request the hotel computer has not collected in this time. */
+const BOOK_TTL_MS = 12 * 60 * 60 * 1000;
 
 type Hotel = { hid: string; key: string; name: string };
 type Row = { head: boolean; label: string; t: number | null; m: number | null; y: number | null };
@@ -53,8 +57,13 @@ type FolioLine = { date: string; vno: string; text: string; dr: number; cr: numb
 type FreeRoom = { room: string; cat: string; st: "V" | "N" | "B" };
 type SaleRow = { out: boolean; room: string; regd: string; name: string; pax: string; ref: string; plan: string; inv: string; roomAmt: number; planAmt: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; round: number; total: number };
 type ResRow = { id: string; arr: string; time: string; nights: number; name: string; rooms: number; inRooms: number; detail: string; pax: number; ref: string; plan: string; tariff: number; disc: number; adv: number; waiting: boolean; matured: boolean; voucher: string; booked: string; remark: string; btc: number };
-type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]>; folio?: Record<string, FolioLine[]>; resv?: ResRow[]; resvAll?: number };
-type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
+/** A Room Category that can be booked: its code in CHECKIN, its rooms, and the free rooms day by day from `from`. */
+type BookCat = { i: number; code: string; name: string; rooms: number; from: string; free: number[] };
+/** The hotel computer's answer to a booking request: OK (made), NO (refused), ERR (problem), RUN (being made). */
+type BookRes = { id: string; st: string; rid: string; msg: string; at: string };
+type BookReq = { id: string; at: number; arr: string; nights: number; rooms: number };
+type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]>; folio?: Record<string, FolioLine[]>; resv?: ResRow[]; resvAll?: number; bcats?: BookCat[]; plans?: string[]; planDef?: number };
+type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ; canBook?: boolean; res?: BookRes[] };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
 type LoadState = "idle" | "loading" | "empty" | "denied" | "offline";
@@ -168,8 +177,28 @@ function parseOcc(text: unknown): Occ | undefined {
   let folio: Record<string, FolioLine[]> | undefined;
   let resv: ResRow[] | undefined;
   let resvAll: number | undefined;
+  let bcats: BookCat[] | undefined;
+  let plans: string[] | undefined;
+  let planDef: number | undefined;
   for (const line of text.split("\n")) {
     const p = line.split("|");
+    if (p[0] === "O" && (p[1] === "#VC" || p[1] === "#VP" || p[1] === "#VA")) {
+      // for the New booking form (see MOBRES.PRG): Room Categories, plans, free rooms day by day
+      const f = (p[2] ?? "").split("\t");
+      if (p[1] === "#VC") {
+        if (f.length >= 4 && /^[0-9a-f]{2,16}$/.test(f[1])) (bcats = bcats ?? []).push({ i: n(f[0]), code: f[1], name: f[2].trim(), rooms: n(f[3]), from: "", free: [] });
+      } else if (p[1] === "#VP") {
+        planDef = n(f[0]);
+        plans = f.slice(1, 5).map((x) => x.trim());
+      } else {
+        const c = bcats?.find((x) => x.i === n(f[0]));
+        if (c && /^\d{8}$/.test(f[1] ?? "")) {
+          c.from = f[1];
+          c.free = (f[2] ?? "").split(",").map((x) => n(x));
+        }
+      }
+      continue;
+    }
     if (p[0] === "O" && p[1] === "#VD") {
       // reservations were sent (the list may be empty): how many in all, when the far ones were left out
       resv = resv ?? [];
@@ -204,7 +233,7 @@ function parseOcc(text: unknown): Occ | undefined {
       if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
     } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null, stay: p.length >= 34 && p[30] !== "" ? n(p[30]) : stayOf(p[10], p[17]), coPlan: (p[31] ?? "").trim(), billTo: (p[32] ?? "").trim(), hasFolio: p[33] === "1" });
   }
-  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio, resv, resvAll };
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio, resv, resvAll, bcats, plans, planDef };
 }
 
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
@@ -225,13 +254,56 @@ async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snaps
     const enc = await hmac(secret, "cksync-menc-v1");
     const k = await crypto.subtle.importKey("raw", enc as BufferSource, "AES-GCM", false, ["decrypt"]);
     const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: raw.slice(0, 12) as BufferSource }, k, raw.slice(12) as BufferSource);
-    const d = JSON.parse(new TextDecoder().decode(plain)) as { asof: string; wdate: string; days: Record<string, string>; occ?: string };
+    const d = JSON.parse(new TextDecoder().decode(plain)) as { asof: string; wdate: string; days: Record<string, string>; occ?: string; book?: unknown; res?: unknown };
     const days: Record<string, Row[]> = {};
     for (const [date, text] of Object.entries(d.days ?? {})) if (/^\d{8}$/.test(date)) days[date] = parseRows(String(text));
-    return { state: "idle", snap: { name: String(j.name ?? ""), at: String(j.at ?? ""), asof: String(d.asof ?? ""), wdate: String(d.wdate ?? ""), days, occ: parseOcc(d.occ) } };
+    const occ = parseOcc(d.occ);
+    const answers: BookRes[] = Array.isArray(d.res)
+      ? (d.res as Record<string, unknown>[])
+          .filter((r) => r && typeof r.id === "string" && typeof r.st === "string")
+          .map((r) => ({ id: String(r.id), st: String(r.st), rid: String(r.rid ?? ""), msg: String(r.msg ?? ""), at: String(r.at ?? "") }))
+      : [];
+    // the hotel has switched on "New booking from the owner's phone" and its CHECKIN can make one
+    const canBook = d.book === 1 && !!occ?.bcats?.length;
+    return { state: "idle", snap: { name: String(j.name ?? ""), at: String(j.at ?? ""), asof: String(d.asof ?? ""), wdate: String(d.wdate ?? ""), days, occ, canBook, res: answers } };
   } catch {
     // the blob did not open with this key
     return { state: "denied" };
+  }
+}
+
+/* ------------------------------------------------------------------ new booking: phone -> hotel
+ *
+ * The one thing this app sends to the hotel. The request is encrypted here with the same key that opens the
+ * figures (the server cannot read it) and waits on the server until the hotel computer collects it; CHECKIN
+ * itself then makes the reservation, or refuses it, and the answer comes back with the next figures.
+ */
+
+async function sealBooking(h: Hotel, req: unknown): Promise<string> {
+  const enc = await hmac(b32decode(h.key), "cksync-menc-v1");
+  const k = await crypto.subtle.importKey("raw", enc as BufferSource, "AES-GCM", false, ["encrypt"]);
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv: iv as BufferSource }, k, new TextEncoder().encode(JSON.stringify(req)) as BufferSource));
+  let bin = "";
+  for (const b of iv) bin += String.fromCharCode(b);
+  for (const b of ct) bin += String.fromCharCode(b);
+  return btoa(bin);
+}
+
+/** POST = leave a request, DELETE = withdraw one the hotel computer has not collected. status 0 = no connection. */
+async function inboxCall(h: Hotel, method: "POST" | "DELETE", body: unknown): Promise<{ status: number; removed: number; error: string }> {
+  try {
+    const token = hex(await hmac(b32decode(h.key), "cksync-mread-v1"));
+    const res = await fetch(`/api/sync/${h.hid}/inbox`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: JSON.stringify(body), cache: "no-store" });
+    let j: { removed?: unknown; error?: unknown } = {};
+    try {
+      j = (await res.json()) as typeof j;
+    } catch {
+      /* no body */
+    }
+    return { status: res.status, removed: typeof j.removed === "number" ? j.removed : 0, error: typeof j.error === "string" ? j.error : "" };
+  } catch {
+    return { status: 0, removed: 0, error: "" };
   }
 }
 
@@ -327,6 +399,8 @@ export default function OwnerPage() {
   const [rsOpen, setRsOpen] = useState(false);
   const [saleOpen, setSaleOpen] = useState(false);
   const [resvOpen, setResvOpen] = useState(false);
+  const [bookOpen, setBookOpen] = useState(false);
+  const [reqs, setReqs] = useState<BookReq[]>([]);
   const lastFetch = useRef(0);
 
   const hotel = hotels.find((h) => h.hid === active) ?? hotels[0];
@@ -378,6 +452,8 @@ export default function OwnerPage() {
   useEffect(() => {
     if (!ready || !hotel) return;
     setSnap(load<Snapshot | null>(LS_DATA + hotel.hid, null));
+    setReqs(load<BookReq[]>(LS_BOOK + hotel.hid, []).filter((r) => r && typeof r.id === "string" && typeof r.at === "number"));
+    setBookOpen(false);
     setDate("");
     void refresh(hotel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -419,6 +495,7 @@ export default function OwnerPage() {
     save(LS_HOTELS, next);
     try {
       localStorage.removeItem(LS_DATA + hid);
+      localStorage.removeItem(LS_BOOK + hid);
     } catch {
       /* ignore */
     }
@@ -429,6 +506,11 @@ export default function OwnerPage() {
   };
 
   const stale = snap ? Date.now() - new Date(snap.at).getTime() > 2 * 60 * 60 * 1000 : false;
+
+  const putReqs = (next: BookReq[]) => {
+    setReqs(next);
+    save(LS_BOOK + hotel.hid, next);
+  };
 
   return (
     <main className="min-h-dvh bg-[#e4e7ed] pb-10 text-[#241d12]">
@@ -548,6 +630,30 @@ export default function OwnerPage() {
             <ResvButton list={snap.occ.resv} wdate={snap.wdate} onOpen={() => setResvOpen(true)} />
           </>
         )}
+        {snap?.canBook && snap.occ?.bcats && (
+          <button
+            onClick={() => setBookOpen(true)}
+            className="mt-2.5 flex w-full items-center justify-center gap-2 rounded-2xl bg-[#5f1c24] py-3 text-[14.5px] font-semibold text-white shadow-sm active:bg-[#4a151c]"
+          >
+            <svg width="15" height="15" viewBox="0 0 12 12" aria-hidden>
+              <path d="M6 1.5v9M1.5 6h9" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" />
+            </svg>
+            New booking
+          </button>
+        )}
+        {reqs.length > 0 && (
+          <BookRequests
+            reqs={reqs}
+            results={snap?.res ?? []}
+            onDismiss={(id) => putReqs(reqs.filter((r) => r.id !== id))}
+            onWithdraw={async (id) => {
+              const r = await inboxCall(hotel, "DELETE", { id });
+              if (r.status === 200 && r.removed > 0) putReqs(reqs.filter((x) => x.id !== id));
+              else if (r.status === 200) void refresh(hotel);
+              return r.status === 200 ? (r.removed > 0 ? "gone" : "taken") : "offline";
+            }}
+          />
+        )}
 
         {snap && rows && (
           <>
@@ -576,6 +682,23 @@ export default function OwnerPage() {
       {rsOpen && snap?.occ?.free && <RoomSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setRsOpen(false)} />}
       {resvOpen && snap?.occ?.resv && (
         <ResvSheet list={snap.occ.resv} all={snap.occ.resvAll ?? snap.occ.resv.length} wdate={snap.wdate} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setResvOpen(false)} />
+      )}
+      {bookOpen && snap?.occ?.bcats && (
+        <BookSheet
+          hotel={hotel}
+          hotelName={hotel.name || snap.name}
+          cats={snap.occ.bcats}
+          plans={snap.occ.plans ?? []}
+          planDef={snap.occ.planDef ?? 1}
+          wdate={snap.wdate}
+          stale={stale}
+          lastSeen={niceStamp(snap.at)}
+          results={snap.res ?? []}
+          onSent={(r) => putReqs([...reqs.filter((x) => x.id !== r.id), r])}
+          onSeen={(id) => putReqs(reqs.filter((x) => x.id !== id))}
+          onRefresh={() => void refresh(hotel)}
+          onClose={() => setBookOpen(false)}
+        />
       )}
       {saleOpen && snap?.occ?.sales && sel && (
         <SaleSheet rows={snap.occ.sales[sel]} date={sel} running={running} hotel={hotel.name || snap.name} onClose={() => setSaleOpen(false)} />
@@ -1519,6 +1642,470 @@ function ResvSheet({ list, all, wdate, asof, hotel, onClose }: { list: ResRow[];
               <br />
               Tariff = rooms × tariff for one night, before discount and taxes. Advance = received against the booking and not yet adjusted.
             </p>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/* ---- New booking: a reservation made from this phone. The hotel computer makes it in CHECKIN and answers. ---- */
+
+const dayDiff = (a: string, b: string) => Math.round((toDate(b).getTime() - toDate(a).getTime()) / 86_400_000);
+
+/** Free rooms of a category on every night of the stay (the lowest night counts); null = not known for these dates. */
+function freeFor(c: BookCat, arr: string, nights: number): number | null {
+  if (!/^\d{8}$/.test(c.from) || !/^\d{8}$/.test(arr) || !c.free.length) return null;
+  const s = dayDiff(c.from, arr);
+  if (s < 0 || s + nights > c.free.length) return null;
+  let m = Infinity;
+  for (let i = s; i < s + nights; i++) m = Math.min(m, c.free[i]);
+  return Math.max(m, 0);
+}
+
+const hhmm = (ms: number) => new Date(ms).toLocaleTimeString("en-IN", { hour: "2-digit", minute: "2-digit" });
+const reqLine = (r: BookReq) =>
+  `${r.rooms} ${r.rooms === 1 ? "room" : "rooms"} · arr. ${/^\d{8}$/.test(r.arr) ? shortDate(r.arr) : "—"} · ${r.nights} ${r.nights === 1 ? "night" : "nights"}`;
+
+/** What became of a request: the hotel's answer if it has come, else waiting or (after 12 hours) lapsed. */
+function reqState(r: BookReq, results: BookRes[]): { kind: "ok" | "no" | "wait" | "lapsed"; title: string; text: string } {
+  const a = results.find((x) => x.id === r.id && x.st !== "RUN");
+  if (a?.st === "OK") return { kind: "ok", title: `Booking made · Res. ${a.rid || "—"}`, text: a.msg };
+  if (a) return { kind: "no", title: a.st === "NO" ? "Booking not made" : "Booking not made · problem on the hotel computer", text: a.msg };
+  if (Date.now() - r.at > BOOK_TTL_MS + 10 * 60_000)
+    return { kind: "lapsed", title: "Booking not made", text: "The hotel computer did not collect this request in 12 hours (it was off or without internet), so it was dropped." };
+  return { kind: "wait", title: "Waiting for the hotel computer", text: `Sent ${hhmm(r.at)}. The booking is made when the hotel computer is on and connected.` };
+}
+
+const REQ_TONE = {
+  ok: "bg-[#e9f6ec] text-[#176a2d] ring-[#bfe3c8]",
+  no: "bg-[#fdecec] text-[#9b1c1c] ring-[#f3c6c6]",
+  lapsed: "bg-[#fdecec] text-[#9b1c1c] ring-[#f3c6c6]",
+  wait: "bg-[#fff6e3] text-[#7a5410] ring-[#f0dcae]",
+};
+
+/** On the home screen: the booking requests sent from this phone that have not been cleared yet. */
+function BookRequests({ reqs, results, onDismiss, onWithdraw }: { reqs: BookReq[]; results: BookRes[]; onDismiss: (id: string) => void; onWithdraw: (id: string) => Promise<"gone" | "taken" | "offline"> }) {
+  const [busy, setBusy] = useState("");
+  const [note, setNote] = useState<Record<string, string>>({});
+  return (
+    <div className="mt-2.5 space-y-2">
+      {[...reqs]
+        .sort((a, b) => b.at - a.at)
+        .map((r) => {
+          const st = reqState(r, results);
+          return (
+            <div key={r.id} className={`rounded-2xl px-3.5 py-2.5 text-[12.5px] leading-snug ring-1 ${REQ_TONE[st.kind]}`}>
+              <div className="flex items-start gap-3">
+                <div className="min-w-0 flex-1">
+                  <div className="text-[13px] font-semibold">{st.title}</div>
+                  <div className="mt-0.5 tabular-nums opacity-90">{reqLine(r)}</div>
+                  {st.text && <div className="mt-0.5 break-words opacity-90">{st.text}</div>}
+                  {note[r.id] && <div className="mt-1 font-medium">{note[r.id]}</div>}
+                </div>
+                {st.kind === "wait" ? (
+                  <button
+                    disabled={busy === r.id}
+                    onClick={async () => {
+                      setBusy(r.id);
+                      const x = await onWithdraw(r.id);
+                      setBusy("");
+                      if (x !== "gone")
+                        setNote((n) => ({ ...n, [r.id]: x === "taken" ? "The hotel computer has already taken it. Its answer will come here." : "Could not reach the server. Try again." }));
+                    }}
+                    className="shrink-0 rounded-lg bg-white/70 px-2.5 py-1.5 text-[12px] font-semibold ring-1 ring-black/10 active:bg-white disabled:opacity-60"
+                  >
+                    {busy === r.id ? "…" : "Withdraw"}
+                  </button>
+                ) : (
+                  <button onClick={() => onDismiss(r.id)} className="shrink-0 rounded-lg bg-white/70 px-3 py-1.5 text-[12px] font-semibold ring-1 ring-black/10 active:bg-white">
+                    OK
+                  </button>
+                )}
+              </div>
+            </div>
+          );
+        })}
+    </div>
+  );
+}
+
+const FIELD = "w-full rounded-xl bg-white px-3 py-2.5 text-[15px] text-[#241d12] outline-none ring-1 ring-black/10 placeholder:text-[#a59b89] focus:ring-2 focus:ring-[#ef9f27]";
+const LABEL = "mb-1 block text-[11px] font-semibold uppercase tracking-[0.12em] text-[#6e6350]";
+
+function Stepper({ value, min, max, onChange, label }: { value: number; min: number; max: number; onChange: (v: number) => void; label: string }) {
+  const btn = "grid h-10 w-10 place-items-center rounded-xl bg-white text-[20px] font-semibold leading-none text-[#5f1c24] ring-1 ring-black/10 active:bg-[#fbf7ef] disabled:opacity-30";
+  return (
+    <div className="flex shrink-0 items-center gap-1.5">
+      <button type="button" aria-label={`Fewer ${label}`} disabled={value <= min} onClick={() => onChange(value - 1)} className={btn}>
+        −
+      </button>
+      <span className="w-8 text-center text-[17px] font-semibold tabular-nums">{value}</span>
+      <button type="button" aria-label={`More ${label}`} disabled={value >= max} onClick={() => onChange(value + 1)} className={btn}>
+        +
+      </button>
+    </div>
+  );
+}
+
+function Choice<T extends string | number | boolean>({ value, options, onChange }: { value: T; options: { id: T; label: string }[]; onChange: (v: T) => void }) {
+  return (
+    <div className="flex flex-wrap gap-1.5">
+      {options.map((o) => (
+        <button
+          key={String(o.id)}
+          type="button"
+          onClick={() => onChange(o.id)}
+          className={`min-w-[3.25rem] flex-1 rounded-xl px-3 py-2 text-[13.5px] font-semibold ring-1 transition ${value === o.id ? "bg-[#5f1c24] text-white ring-[#5f1c24]" : "bg-white text-[#4f463a] ring-black/10 active:bg-[#fbf7ef]"}`}
+        >
+          {o.label}
+        </button>
+      ))}
+    </div>
+  );
+}
+
+/** The New booking form, and after sending: waiting for the hotel computer, then its answer. */
+function BookSheet({
+  hotel,
+  hotelName,
+  cats,
+  plans,
+  planDef,
+  wdate,
+  stale,
+  lastSeen,
+  results,
+  onSent,
+  onSeen,
+  onRefresh,
+  onClose,
+}: {
+  hotel: Hotel;
+  hotelName: string;
+  cats: BookCat[];
+  plans: string[];
+  planDef: number;
+  wdate: string;
+  stale: boolean;
+  lastSeen: string;
+  results: BookRes[];
+  onSent: (r: BookReq) => void;
+  onSeen: (id: string) => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}) {
+  const okDate = /^\d{8}$/.test(wdate);
+  const [arr, setArr] = useState(okDate ? wdate : "");
+  const [nights, setNights] = useState(1);
+  const [name, setName] = useState("");
+  const [mob, setMob] = useState("");
+  const [qty, setQty] = useState<Record<string, number>>({});
+  const [trf, setTrf] = useState<Record<string, string>>({});
+  const [pax, setPax] = useState(2);
+  const [plan, setPlan] = useState(planDef >= 1 && planDef <= 8 ? planDef : 1);
+  const [wait, setWait] = useState(false);
+  const [rmk, setRmk] = useState("");
+  const [err, setErr] = useState("");
+  const [phase, setPhase] = useState<"form" | "sending" | "wait">("form");
+  const [sent, setSent] = useState<BookReq | null>(null);
+  const [secs, setSecs] = useState(0);
+
+  // the phone's own Back button closes the form instead of leaving the app
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    history.pushState({ book: 1 }, "");
+    const onPop = () => close.current();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+
+  // after sending: look for the hotel's answer every few seconds, for three minutes
+  const refresh = useRef(onRefresh);
+  refresh.current = onRefresh;
+  const tick = useRef(0);
+  const answer = sent ? results.find((x) => x.id === sent.id && x.st !== "RUN") : undefined;
+  useEffect(() => {
+    if (phase !== "wait" || answer) return;
+    const t = setInterval(() => {
+      tick.current += 1;
+      setSecs(tick.current);
+      if (tick.current <= 180 && tick.current % 8 === 0) refresh.current();
+    }, 1000);
+    return () => clearInterval(t);
+  }, [phase, answer]);
+
+  const planOpts = [1, 2, 3, 4].filter((i) => plans[i - 1]).map((i) => ({ id: i, label: plans[i - 1] }));
+  if (planDef > 4 && planDef <= 8 && plans[planDef - 5]) planOpts.push({ id: planDef, label: `${plans[planDef - 5]} AI` });
+  const total = cats.reduce((a, c) => a + (qty[c.code] ?? 0), 0);
+  const perNight = cats.reduce((a, c) => a + (qty[c.code] ?? 0) * (Number(trf[c.code]) || 0), 0);
+  const short = !wait && cats.some((c) => {
+    const f = freeFor(c, arr, nights);
+    return f !== null && (qty[c.code] ?? 0) > f;
+  });
+  const dep = /^\d{8}$/.test(arr) ? plusDays(arr, nights) : "";
+  const toInput = (d: string) => (/^\d{8}$/.test(d) ? `${d.slice(0, 4)}-${d.slice(4, 6)}-${d.slice(6, 8)}` : "");
+
+  const send = async () => {
+    const nm = name.replace(/\s+/g, " ").trim();
+    const mb = mob.replace(/\D/g, "");
+    if (!/^\d{8}$/.test(arr) || (okDate && arr < wdate)) return setErr("Choose the arrival date (today or later).");
+    if (!/[A-Za-z]{2}/.test(nm)) return setErr("Type the guest's name in English letters.");
+    if (mb && !/^[6-9]\d{9}$/.test(mb)) return setErr("The mobile number must have 10 digits (or leave it empty).");
+    if (total < 1) return setErr("Choose at least one room.");
+    if (cats.some((c) => (qty[c.code] ?? 0) > 0 && !((Number(trf[c.code]) || 0) >= 0 && (Number(trf[c.code]) || 0) < 100000))) return setErr("The tariff is not valid.");
+    if (short) return setErr("Not enough free rooms for these dates. Book fewer rooms, or book as Waiting.");
+    setErr("");
+    setPhase("sending");
+    const id = hex(crypto.getRandomValues(new Uint8Array(8)));
+    const rooms = cats.filter((c) => (qty[c.code] ?? 0) > 0).map((c) => ({ c: c.code, q: qty[c.code], t: Math.round((Number(trf[c.code]) || 0) * 100) / 100 }));
+    let status = 0;
+    let msg = "";
+    try {
+      const blob = await sealBooking(hotel, { t: "book", v: 1, id, arv: arr, nights, name: nm, mob: mb, pax, plan, wait, rmk: rmk.replace(/\s+/g, " ").trim(), rooms });
+      const r = await inboxCall(hotel, "POST", { id, blob });
+      status = r.status;
+      msg = r.error;
+    } catch {
+      status = -1;
+    }
+    if (status !== 200) {
+      setPhase("form");
+      return setErr(
+        status === 0
+          ? "Could not reach the server. Check the internet on this phone and send again."
+          : status === 401
+            ? "The hotel did not accept this phone's key. Remove the hotel and add it again."
+            : msg || "The request could not be sent. Try again."
+      );
+    }
+    const req: BookReq = { id, at: Date.now(), arr, nights, rooms: total };
+    onSent(req);
+    setSent(req);
+    tick.current = 0;
+    setSecs(0);
+    setPhase("wait");
+  };
+
+  const again = (keep: boolean) => {
+    if (sent) onSeen(sent.id);
+    setSent(null);
+    setPhase("form");
+    setErr("");
+    if (!keep) {
+      setName("");
+      setMob("");
+      setQty({});
+      setTrf({});
+      setRmk("");
+      setWait(false);
+    }
+  };
+
+  const done = () => {
+    if (sent && answer) onSeen(sent.id);
+    history.back();
+  };
+
+  return (
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={done} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] font-semibold">New booking</div>
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">{hotelName || "Reservation"}</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+28px)]">
+        <div className="mx-auto max-w-xl">
+          {phase === "wait" && sent ? (
+            <div className="mt-6 rounded-2xl bg-white px-5 py-6 text-center shadow-sm ring-1 ring-black/5">
+              {answer?.st === "OK" ? (
+                <>
+                  <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#e9f6ec] text-[#178a36]">
+                    <svg width="28" height="28" viewBox="0 0 24 24" aria-hidden>
+                      <path d="M5 12.5l4.5 4.5L19 7.5" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" />
+                    </svg>
+                  </div>
+                  <div className="mt-3 text-[18px] font-semibold text-[#176a2d]">Booking made</div>
+                  <div className="mt-1 text-[26px] font-semibold tabular-nums">Res. {answer.rid || "—"}</div>
+                  <div className="mt-1 text-[13px] tabular-nums text-[#6e6350]">{reqLine(sent)}</div>
+                  {wait && <div className="mt-1 text-[12.5px] font-medium text-[#9c4508]">On the waiting list</div>}
+                  <p className="mt-3 text-[12px] leading-relaxed text-[#8a7f6b]">It is in CHECKIN now (Front Office › Reservation) and in the Reservation list of this app.</p>
+                </>
+              ) : answer ? (
+                <>
+                  <div className="mx-auto grid h-14 w-14 place-items-center rounded-full bg-[#fdecec] text-[#b42318]">
+                    <svg width="26" height="26" viewBox="0 0 24 24" aria-hidden>
+                      <path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" />
+                    </svg>
+                  </div>
+                  <div className="mt-3 text-[18px] font-semibold text-[#9b1c1c]">Booking not made</div>
+                  <p className="mt-2 break-words text-[13.5px] leading-relaxed text-[#4f463a]">{answer.msg || "The hotel computer could not make this booking."}</p>
+                </>
+              ) : (
+                <>
+                  <svg width="34" height="34" viewBox="0 0 24 24" className="mx-auto animate-spin text-[#b07410]" aria-hidden>
+                    <path d="M20 12a8 8 0 1 1-2.6-5.9" fill="none" stroke="currentColor" strokeWidth="2.2" strokeLinecap="round" />
+                  </svg>
+                  <div className="mt-3 text-[17px] font-semibold">Sent to the hotel</div>
+                  <div className="mt-1 text-[13px] tabular-nums text-[#6e6350]">{reqLine(sent)}</div>
+                  {secs < 180 ? (
+                    <p className="mt-3 text-[12.5px] leading-relaxed text-[#6e6350]">Waiting for the hotel computer to make the booking. This takes up to a minute.</p>
+                  ) : (
+                    <p className="mt-3 text-[12.5px] leading-relaxed text-[#9c4508]">
+                      The hotel computer has not answered yet; it may be off or without internet. The booking is made when it comes on, within 12 hours. You can
+                      close this: the answer will show on the first screen, where the request can also be withdrawn.
+                    </p>
+                  )}
+                </>
+              )}
+              <div className="mt-5 flex gap-2">
+                {answer && answer.st !== "OK" && (
+                  <button onClick={() => again(true)} className="flex-1 rounded-xl bg-white py-2.5 text-[14px] font-semibold text-[#5f1c24] ring-1 ring-[#5f1c24]/40 active:bg-[#fbf7ef]">
+                    Change and send again
+                  </button>
+                )}
+                {answer?.st === "OK" && (
+                  <button onClick={() => again(false)} className="flex-1 rounded-xl bg-white py-2.5 text-[14px] font-semibold text-[#5f1c24] ring-1 ring-[#5f1c24]/40 active:bg-[#fbf7ef]">
+                    Another booking
+                  </button>
+                )}
+                <button onClick={done} className="flex-1 rounded-xl bg-[#5f1c24] py-2.5 text-[14px] font-semibold text-white active:bg-[#4a151c]">
+                  {answer ? "Done" : "Close"}
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              {stale && (
+                <Notice tone="amber" title={`Hotel computer last seen: ${lastSeen}`}>
+                  It may be off or without internet. A booking sent now is made only when it comes on (within 12 hours), and the free rooms shown here are as of that time.
+                </Notice>
+              )}
+
+              <div className="mt-4 grid grid-cols-[1fr_auto] items-end gap-3">
+                <label className="block min-w-0">
+                  <span className={LABEL}>Arrival</span>
+                  <input type="date" className={FIELD} value={toInput(arr)} min={toInput(wdate)} onChange={(e) => setArr(e.target.value.replace(/-/g, ""))} />
+                </label>
+                <div>
+                  <span className={LABEL}>Nights</span>
+                  <Stepper value={nights} min={1} max={90} onChange={setNights} label="nights" />
+                </div>
+              </div>
+              {dep && (
+                <div className="mt-1.5 px-1 text-[12px] tabular-nums text-[#6e6350]">
+                  {niceDate(arr)} → {niceDate(dep)}
+                </div>
+              )}
+
+              <label className="mt-4 block">
+                <span className={LABEL}>Guest name</span>
+                <input className={FIELD} value={name} maxLength={40} autoCapitalize="characters" autoComplete="off" placeholder="Name of the guest" onChange={(e) => setName(e.target.value)} />
+              </label>
+              <label className="mt-3 block">
+                <span className={LABEL}>Mobile no. (optional)</span>
+                <input className={FIELD} value={mob} maxLength={14} inputMode="tel" autoComplete="off" placeholder="10 digits" onChange={(e) => setMob(e.target.value)} />
+              </label>
+
+              <div className="mt-5">
+                <span className={LABEL}>Rooms</span>
+                <div className="space-y-2">
+                  {cats.map((c) => {
+                    const f = freeFor(c, arr, nights);
+                    const q = qty[c.code] ?? 0;
+                    const over = !wait && f !== null && q > f;
+                    return (
+                      <div key={c.code} className={`rounded-2xl bg-white px-3.5 py-2.5 shadow-sm ring-1 ${over ? "ring-[#e5a3a3]" : "ring-black/5"}`}>
+                        <div className="flex items-center gap-3">
+                          <div className="min-w-0 flex-1">
+                            <div className="truncate text-[14.5px] font-semibold">{c.name || "Room"}</div>
+                            <div className={`mt-0.5 text-[12px] tabular-nums ${f === null ? "text-[#8a7f6b]" : f === 0 || over ? "font-medium text-[#b42318]" : "text-[#1f6d33]"}`}>
+                              {f === null ? `${c.rooms} ${c.rooms === 1 ? "room" : "rooms"} · free not known for these dates` : f === 0 ? `No room free (of ${c.rooms})` : `${f} free of ${c.rooms}`}
+                            </div>
+                          </div>
+                          <Stepper value={q} min={0} max={99} onChange={(v) => setQty((m) => ({ ...m, [c.code]: v }))} label={`${c.name} rooms`} />
+                        </div>
+                        {q > 0 && (
+                          <label className="mt-2 flex items-center gap-2 border-t border-black/10 pt-2">
+                            <span className="flex-1 text-[12px] text-[#6e6350]">Tariff per room, per night (₹)</span>
+                            <input
+                              className="w-28 rounded-lg bg-[#faf7f0] px-2.5 py-1.5 text-right text-[15px] tabular-nums outline-none ring-1 ring-black/10 focus:ring-2 focus:ring-[#ef9f27]"
+                              value={trf[c.code] ?? ""}
+                              inputMode="decimal"
+                              maxLength={8}
+                              placeholder="0"
+                              onChange={(e) => setTrf((m) => ({ ...m, [c.code]: e.target.value.replace(/[^0-9.]/g, "") }))}
+                            />
+                          </label>
+                        )}
+                      </div>
+                    );
+                  })}
+                </div>
+              </div>
+
+              <div className="mt-4">
+                <span className={LABEL}>Persons in a room</span>
+                <Choice value={pax} options={[1, 2, 3].map((i) => ({ id: i, label: String(i) }))} onChange={setPax} />
+              </div>
+              {planOpts.length > 1 && (
+                <div className="mt-4">
+                  <span className={LABEL}>Plan</span>
+                  <Choice value={plan} options={planOpts} onChange={setPlan} />
+                </div>
+              )}
+              <div className="mt-4">
+                <span className={LABEL}>Booking is</span>
+                <Choice
+                  value={wait}
+                  options={[
+                    { id: false, label: "Confirmed" },
+                    { id: true, label: "Waiting" },
+                  ]}
+                  onChange={setWait}
+                />
+                <div className="mt-1.5 px-1 text-[11.5px] leading-snug text-[#8a7f6b]">
+                  {wait ? "Waiting: entered in CHECKIN without holding rooms." : "Confirmed: the rooms are held for these nights."}
+                </div>
+              </div>
+              <label className="mt-4 block">
+                <span className={LABEL}>Remark (optional)</span>
+                <input className={FIELD} value={rmk} maxLength={70} autoComplete="off" placeholder="Anything the reception should know" onChange={(e) => setRmk(e.target.value)} />
+              </label>
+
+              <div className="mt-5 rounded-2xl bg-white px-4 py-3 text-[13px] shadow-sm ring-1 ring-black/5">
+                <div className="flex items-baseline justify-between gap-3">
+                  <span className="text-[#6e6350]">
+                    {total} {total === 1 ? "room" : "rooms"} · {nights} {nights === 1 ? "night" : "nights"}
+                  </span>
+                  <span className="text-[15px] font-semibold tabular-nums">{perNight ? `₹${money(perNight, 0)} a night` : "Tariff not given"}</span>
+                </div>
+              </div>
+
+              {err && <div className="mt-3 rounded-xl bg-[#fdecec] px-3.5 py-2.5 text-[13px] font-medium leading-snug text-[#9b1c1c] ring-1 ring-[#f3c6c6]">{err}</div>}
+
+              <button
+                onClick={() => void send()}
+                disabled={phase === "sending"}
+                className="mt-4 w-full rounded-2xl bg-[#5f1c24] py-3.5 text-[15px] font-semibold text-white shadow-sm active:bg-[#4a151c] disabled:opacity-60"
+              >
+                {phase === "sending" ? "Sending…" : "Send booking to the hotel"}
+              </button>
+              <p className="mt-3 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+                The hotel computer enters this in CHECKIN as a Direct booking and answers here with the Reservation ID. No message is sent to the guest. Advance,
+                company / agent bookings and changes are done in CHECKIN at the hotel.
+              </p>
+            </>
           )}
         </div>
       </div>

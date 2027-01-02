@@ -307,6 +307,16 @@ program on a view-only copy. Desktop side: `D:\CHECKIN\CKSYNC.PRG`, compiled int
   `O|#V|<tab-separated fields>` line per booking still to arrive (see the header of `MOBSUM.PRG` on the hotel side);
   `parseOcc` turns them into `occ.resv`, shown by `ResvButton` / `ResvSheet`. A hotel with an older CHECKIN.exe sends
   no `#VD` line and the card is simply not shown.
+  **New booking from the phone (2 Jan 2027):** the one thing the phone can ask the hotel to do. The page encrypts a
+  request with the same AES key and `POST`s `/api/sync/<id>/inbox` `{id: 16 hex, blob}` (mobile token; `DELETE`
+  withdraws). The server only holds the encrypted blobs in `<id>/inbox.json` (max 10, 12 hours, 30 an hour per
+  hotel; `lib/sync-store.ts` `inbox*`). The hotel PC's sender polls `GET /inbox` (write token) every 30 seconds, runs
+  `CHECKIN.EXE /MOBRES` (`MOBRES.PRG`: a Direct booking, Confirmed only when rooms are free, else refused), acks with
+  `PUT /inbox {done:[ids]}` and puts the answer in the next summary blob (`res: [{id, st: OK|NO|ERR, rid, msg}]`).
+  It is OFF until the hotel turns it on (UTILITY > Misc. > Office Sync > 8); only then does the blob carry `book: 1`
+  and the `O|#VC` / `#VP` / `#VA` lines (room categories, plans, free rooms for 120 days) that make the page show
+  the `New booking` button (`BookSheet`, `BookRequests`). The phone keeps of a sent request only id / dates / room
+  count (`ckowner.book.v1.<id>`), never the guest's name or number. The office copy stays one-way and view-only.
 - Not in the database backup: `syncdata` is only a mirror; a lost copy is rebuilt by the hotel PC's next push.
 
 ## Gotchas learned the hard way

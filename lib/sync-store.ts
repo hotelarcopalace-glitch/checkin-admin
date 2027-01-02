@@ -60,6 +60,7 @@ const hotelDir = (hid: string) => path.join(syncDir(), hid);
 const chunkPath = (hid: string, id: string) => path.join(hotelDir(hid), "chunks", id.slice(0, 2), id);
 const manifestPath = (hid: string) => path.join(hotelDir(hid), "manifest.json");
 const summaryPath = (hid: string) => path.join(hotelDir(hid), "summary.json");
+const inboxPath = (hid: string) => path.join(hotelDir(hid), "inbox.json");
 
 export const sha256Hex = (s: string) => createHash("sha256").update(s).digest("hex");
 
@@ -111,7 +112,10 @@ export async function resetHotel(hid: string): Promise<string | null> {
     [hid, sha256Hex(setup)]
   );
   // the phones' key changes with the hotel's new secret, so what the old key could read goes too
-  if (rows.length) await fs.rm(summaryPath(hid), { force: true });
+  if (rows.length) {
+    await fs.rm(summaryPath(hid), { force: true });
+    await fs.rm(inboxPath(hid), { force: true });
+  }
   return rows.length ? setup : null;
 }
 
@@ -306,4 +310,94 @@ export async function authMobile(hid: string, req: Request): Promise<SyncHotel |
   const hotel = await getHotel(hid);
   if (!hotel || !hotel.active) return null;
   return sameHash(hotel.mobile_hash, sha256Hex(m[1])) ? hotel : null;
+}
+
+/* ------------------------------------------------------------------------------------------
+ * Owner phone app: a new booking made on the phone (the only thing that travels phone -> hotel)
+ *
+ * The phone encrypts a booking request with the hotel's mobile key and leaves it here; the hotel
+ * PC (UTILITY's background sender, only when the hotel has switched this on) collects it, opens
+ * it and lets CHECKIN itself make the reservation. Like the summary, a request cannot be read on
+ * this server. The answer travels back inside the next summary.
+ *   <SYNC_DIR>/<hotel id>/inbox.json     {"v":1,"items":[{"id":"<16 hex>","at":"<ISO time>","blob":"<base64>"}]}
+ * A request the hotel PC has not collected in INBOX_TTL_MS is dropped (the phone then shows it as
+ * not made), so a hotel PC that was off for days does not make old bookings when it comes back.
+ * ------------------------------------------------------------------------------------------ */
+
+export const REQ_ID_RE = /^[0-9a-f]{16}$/;
+export const INBOX_MAX_ITEMS = 10;
+export const INBOX_MAX_BLOB = 8000;
+export const INBOX_TTL_MS = 12 * 60 * 60 * 1000;
+
+export type InboxItem = { id: string; at: string; blob: string };
+
+/** One change at a time per hotel (the site runs as a single Node process). */
+const inboxChain = new Map<string, Promise<unknown>>();
+function inboxLocked<T>(hid: string, fn: () => Promise<T>): Promise<T> {
+  const next = (inboxChain.get(hid) ?? Promise.resolve()).then(fn, fn);
+  const tail = next.catch(() => undefined);
+  inboxChain.set(hid, tail);
+  void tail.then(() => {
+    if (inboxChain.get(hid) === tail) inboxChain.delete(hid);
+  });
+  return next;
+}
+
+async function inboxLoad(hid: string): Promise<InboxItem[]> {
+  try {
+    const j = JSON.parse(await fs.readFile(inboxPath(hid), "utf8")) as { items?: unknown };
+    if (!Array.isArray(j.items)) return [];
+    const oldest = Date.now() - INBOX_TTL_MS;
+    return (j.items as InboxItem[]).filter(
+      (it) =>
+        it &&
+        typeof it.id === "string" &&
+        REQ_ID_RE.test(it.id) &&
+        typeof it.blob === "string" &&
+        typeof it.at === "string" &&
+        Date.parse(it.at) > oldest
+    );
+  } catch {
+    return [];
+  }
+}
+
+async function inboxSave(hid: string, items: InboxItem[]) {
+  const p = inboxPath(hid);
+  if (!items.length) {
+    await fs.rm(p, { force: true });
+    return;
+  }
+  await fs.mkdir(hotelDir(hid), { recursive: true });
+  const tmp = `${p}.${randomBytes(4).toString("hex")}.tmp`;
+  await fs.writeFile(tmp, JSON.stringify({ v: 1, items }));
+  await fs.rename(tmp, p);
+}
+
+/** Phone: leave a request. "dup" = the same request is already waiting (a repeated tap / retry). */
+export function inboxAdd(hid: string, id: string, blob: string): Promise<"ok" | "dup" | "full"> {
+  return inboxLocked(hid, async () => {
+    const items = await inboxLoad(hid);
+    if (items.some((it) => it.id === id)) return "dup";
+    if (items.length >= INBOX_MAX_ITEMS) return "full";
+    items.push({ id, at: new Date().toISOString(), blob });
+    await inboxSave(hid, items);
+    return "ok";
+  });
+}
+
+/** Hotel PC: the requests that are waiting. */
+export function inboxList(hid: string): Promise<InboxItem[]> {
+  return inboxLocked(hid, () => inboxLoad(hid));
+}
+
+/** Hotel PC (done) or phone (withdrawn): take requests out. Returns how many were there. */
+export function inboxRemove(hid: string, ids: string[]): Promise<number> {
+  return inboxLocked(hid, async () => {
+    const items = await inboxLoad(hid);
+    const keep = items.filter((it) => !ids.includes(it.id));
+    // also rewrites the file when only expired requests fell out
+    await inboxSave(hid, keep);
+    return items.length - keep.length;
+  });
 }
