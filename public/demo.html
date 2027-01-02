@@ -44,6 +44,9 @@
   .lead{color:#EBD9C2;max-width:60ch;margin-bottom:20px}
   .player{background:#000;border-radius:14px;overflow:hidden;box-shadow:0 26px 60px -28px rgba(0,0,0,.8);border:1px solid rgba(241,203,134,.35)}
   video{display:block;width:100%;height:auto;aspect-ratio:16/9;background:#14151f}
+  .langs{display:flex;align-items:center;gap:8px;margin-bottom:12px;font-size:.86rem;color:#EBD9C2}
+  .langs button{font:inherit;font-weight:600;color:#fff;background:rgba(251,244,232,.08);border:1px solid rgba(241,203,134,.45);border-radius:999px;padding:.36rem 1rem;cursor:pointer}
+  .langs button.on{background:var(--gold);color:#3a1e05;border-color:transparent}
   .chips{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px}
   .chips button{font:inherit;font-size:.86rem;font-weight:600;color:#fff;background:rgba(251,244,232,.08);border:1px solid rgba(241,203,134,.45);border-radius:999px;padding:.42rem .85rem;cursor:pointer}
   .chips button:hover,.chips button.on{background:var(--gold);color:#3a1e05;border-color:transparent}
@@ -86,11 +89,13 @@
       <p class="eyebrow">Demo video &middot; 8 minutes</p>
       <h1>See CHECKIN at work</h1>
       <p class="lead">One guest, from check-in to check-out: registration, advance, restaurant and room-service billing, the final invoice and the reports an owner reads every day.</p>
+      <div class="langs" id="langs">Narration:
+        <button type="button" data-lang="en" class="on">English</button>
+        <button type="button" data-lang="hi" lang="hi">हिन्दी</button>
+      </div>
       <div class="player">
-        <video id="v" controls playsinline preload="metadata" poster="/images/demo-poster.jpg">
-          <source src="/media/checkin-demo.mp4" type="video/mp4">
-          Your browser cannot play this video. <a href="/media/checkin-demo.mp4">Download the video</a>.
-        </video>
+        <video id="v" controls playsinline preload="metadata" poster="/images/demo-poster.jpg"></video>
+        <noscript><p style="padding:14px;color:#fff">Video: <a href="/media/checkin-demo.mp4">English</a> &middot; <a href="/media/checkin-demo-hindi.mp4">Hindi</a></p></noscript>
       </div>
       <div class="chips" id="chips" aria-label="Jump to a chapter">
         <button type="button" data-t="7">Main menu<span>0:07</span></button>
@@ -151,7 +156,26 @@
     bs.forEach(function(b){ if(v.currentTime>=+b.getAttribute('data-t')) on=b; });
     bs.forEach(function(b){ b.classList.toggle('on',b===on); });
   });
-  var link='https://checkin.co.in/demo';
+  // Two narrations of the same video: /demo = English, /demo-hindi = Hindi (same page).
+  var files={en:'/media/checkin-demo.mp4',hi:'/media/checkin-demo-hindi.mp4'};
+  var paths={en:'/demo',hi:'/demo-hindi'};
+  var lang=/hindi/i.test(location.pathname)?'hi':'en', link='';
+  var lbs=[].slice.call(document.querySelectorAll('#langs button'));
+  function setLang(l,keep){
+    var t=keep?v.currentTime:0, playing=keep&&!v.paused;
+    lang=l; link='https://checkin.co.in'+paths[l];
+    lbs.forEach(function(b){ b.classList.toggle('on',b.getAttribute('data-lang')===l); });
+    document.getElementById('wa').href='https://wa.me/?text='+encodeURIComponent('CHECKIN Hotel Software - demo video'+(l==='hi'?' in Hindi':'')+' (8 minutes): '+link);
+    document.getElementById('copied').hidden=true;
+    v.src=files[l];
+    if(t>0){ v.addEventListener('loadedmetadata',function f(){ v.removeEventListener('loadedmetadata',f); v.currentTime=t; if(playing){ var p=v.play(); if(p&&p.catch) p.catch(function(){}); } }); }
+    if(keep){ try{ history.replaceState(null,'',paths[l]); }catch(e){} }
+  }
+  document.getElementById('langs').addEventListener('click',function(e){
+    var b=e.target.closest('button'); if(!b||b.getAttribute('data-lang')===lang) return;
+    setLang(b.getAttribute('data-lang'),true);
+  });
+  setLang(lang,false);
   document.getElementById('copy').addEventListener('click',function(){
     var note=document.getElementById('copied');
     var show=function(ok){ note.textContent=(ok?'Link copied: ':'Copy this link: ')+link; note.hidden=false; };

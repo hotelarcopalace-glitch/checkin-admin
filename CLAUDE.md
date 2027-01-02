@@ -391,3 +391,7 @@ table must say the same. Not confirmed by the owner: House Keeping at Rs. 5,000.
 button. The video is made on the owner's PC (`D:\CHECKIN\DEMO`, scripts in `DEMO\src`); before copying a new render
 here, move its `moov` atom to the front (fast start) so phones start playing at once. The file is in git, so every
 new render adds about 30 MB to the history: replace it only when the video really changes.
+
+**Hindi narration (2 Jan 2027):** the same page also answers `/demo-hindi` and plays `public/media/checkin-demo-hindi.mp4`
+(same pictures, Hindi voice made with the owner's ElevenLabs account, free plan). The "Narration: English / Hindi" buttons
+swap the file, keep the playing position and change the address and the share link. Chapter times are the same in both.
