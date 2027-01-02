@@ -52,7 +52,8 @@ type OccRow = { room: string; regd: string; name: string; adults: number; childr
 type FolioLine = { date: string; vno: string; text: string; dr: number; cr: number };
 type FreeRoom = { room: string; cat: string; st: "V" | "N" | "B" };
 type SaleRow = { out: boolean; room: string; regd: string; name: string; pax: string; ref: string; plan: string; inv: string; roomAmt: number; planAmt: number; fb: number; laundry: number; phone: number; misc: number; paidOut: number; taxes: number; round: number; total: number };
-type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]>; folio?: Record<string, FolioLine[]> };
+type ResRow = { id: string; arr: string; time: string; nights: number; name: string; rooms: number; inRooms: number; detail: string; pax: number; ref: string; plan: string; tariff: number; disc: number; adv: number; waiting: boolean; matured: boolean; voucher: string; booked: string; remark: string; btc: number };
+type Occ = { rooms: OccRow[]; adults: number; children: number; cats?: string[]; free?: FreeRoom[]; sales?: Record<string, SaleRow[]>; folio?: Record<string, FolioLine[]>; resv?: ResRow[]; resvAll?: number };
 type Snapshot = { name: string; at: string; asof: string; wdate: string; days: Record<string, Row[]>; occ?: Occ };
 type Period = "t" | "m" | "y";
 type Metric = "sale" | "coll" | "rooms";
@@ -165,8 +166,23 @@ function parseOcc(text: unknown): Occ | undefined {
   let free: FreeRoom[] | undefined;
   let sales: Record<string, SaleRow[]> | undefined;
   let folio: Record<string, FolioLine[]> | undefined;
+  let resv: ResRow[] | undefined;
+  let resvAll: number | undefined;
   for (const line of text.split("\n")) {
     const p = line.split("|");
+    if (p[0] === "O" && p[1] === "#VD") {
+      // reservations were sent (the list may be empty): how many in all, when the far ones were left out
+      resv = resv ?? [];
+      resvAll = n(p[3]);
+      continue;
+    }
+    if (p[0] === "O" && p[1] === "#V") {
+      // one reservation, tab-separated (see MOBSUM.PRG)
+      const f = (p[2] ?? "").split("\t");
+      if (f.length >= 16 && /^\d{8}$/.test(f[1]))
+        (resv = resv ?? []).push({ id: f[0].trim(), arr: f[1], time: /^\d\d:\d\d$/.test(f[2]) && f[2] !== "00:00" ? f[2] : "", nights: n(f[3]), name: f[4], rooms: n(f[5]), inRooms: n(f[6]), detail: f[7], pax: n(f[8]), ref: f[9] || "Direct", plan: f[10].trim(), tariff: n(f[11]), disc: n(f[12]), adv: n(f[13]), waiting: f[14] === "N", matured: f[15] === "Y", voucher: (f[16] ?? "").trim(), booked: /^\d{8}$/.test(f[17] ?? "") ? f[17] : "", remark: (f[18] ?? "").trim(), btc: n(f[19]) });
+      continue;
+    }
     if (p[0] === "O" && p[1] === "#F") {
       // one line of a room's folio: date, voucher no., particulars, charges, credit (tab-separated)
       const f = (p[3] ?? "").split("\t");
@@ -188,7 +204,7 @@ function parseOcc(text: unknown): Occ | undefined {
       if (p[2]) (free = free ?? []).push({ room: p[2], cat: (p[3] ?? "").trim(), st: p[4] === "N" || p[4] === "B" ? p[4] : "V" });
     } else if (p[0] === "O" && p.length >= 8) rooms.push({ room: p[1], regd: p[2], name: p[3], adults: n(p[4]), children: n(p[5]), ref: p[6] || "Direct", net: n(p.length >= 10 ? p[9] : p[7]), disc: n(p[8]), less: p.length >= 10, arr: niceArr(p[10]), plan: (p[11] ?? "").trim(), gst: p[13] === "P" || p[13] === "E" ? n(p[12]) : null, gstEst: p[13] === "E", adv: n(p[14]), cat: (p[15] ?? "").trim(), st: p[16] === "D" ? "D" : "O", dep: niceArr(p[17]), sum: p.length >= 30 && p[25] !== "" ? { room: n(p[18]), fb: n(p[19]), laundry: n(p[20]), phone: n(p[21]), misc: n(p[22]), paidOut: n(p[23]), taxes: n(p[24]), total: n(p[25]), transfer: n(p[26]), upto: niceArr(p[27]), nights: n(p[28]), balance: n(p[29]) } : null, stay: p.length >= 34 && p[30] !== "" ? n(p[30]) : stayOf(p[10], p[17]), coPlan: (p[31] ?? "").trim(), billTo: (p[32] ?? "").trim(), hasFolio: p[33] === "1" });
   }
-  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio };
+  return { rooms, adults: rooms.reduce((a, r) => a + r.adults, 0), children: rooms.reduce((a, r) => a + r.children, 0), cats, free, sales, folio, resv, resvAll };
 }
 
 async function fetchSnapshot(h: Hotel): Promise<{ state: LoadState; snap?: Snapshot }> {
@@ -310,6 +326,7 @@ export default function OwnerPage() {
   const [occOpen, setOccOpen] = useState(false);
   const [rsOpen, setRsOpen] = useState(false);
   const [saleOpen, setSaleOpen] = useState(false);
+  const [resvOpen, setResvOpen] = useState(false);
   const lastFetch = useRef(0);
 
   const hotel = hotels.find((h) => h.hid === active) ?? hotels[0];
@@ -525,6 +542,12 @@ export default function OwnerPage() {
           </>
         )}
         {snap?.occ?.free && <RoomButton occ={snap.occ} onOpen={() => setRsOpen(true)} />}
+        {snap?.occ?.resv && (
+          <>
+            <GroupLabel left="Reservations" right={/^\d{8}$/.test(snap.wdate) ? `arriving from ${shortDate(snap.wdate)}` : ""} />
+            <ResvButton list={snap.occ.resv} wdate={snap.wdate} onOpen={() => setResvOpen(true)} />
+          </>
+        )}
 
         {snap && rows && (
           <>
@@ -551,6 +574,9 @@ export default function OwnerPage() {
 
       {occOpen && snap?.occ && <OccSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setOccOpen(false)} />}
       {rsOpen && snap?.occ?.free && <RoomSheet occ={snap.occ} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setRsOpen(false)} />}
+      {resvOpen && snap?.occ?.resv && (
+        <ResvSheet list={snap.occ.resv} all={snap.occ.resvAll ?? snap.occ.resv.length} wdate={snap.wdate} asof={snap.asof} hotel={hotel.name || snap.name} onClose={() => setResvOpen(false)} />
+      )}
       {saleOpen && snap?.occ?.sales && sel && (
         <SaleSheet rows={snap.occ.sales[sel]} date={sel} running={running} hotel={hotel.name || snap.name} onClose={() => setSaleOpen(false)} />
       )}
@@ -1307,6 +1333,195 @@ function OccSheet({ occ, asof, hotel, onClose }: { occ: Occ; asof: string; hotel
         </div>
       </div>
       {sel && <FolioSheet r={sel} lines={occ.folio?.[sel.room.trim()]} asof={asof} />}
+    </div>
+  );
+}
+
+/* ---- Reservations: the bookings still to arrive (Front Office > Reservation in CHECKIN), nearest arrival first. ---- */
+
+/** "20270102" + 3 -> "20270105" */
+function plusDays(d: string, n: number) {
+  const t = new Date(Date.UTC(Number(d.slice(0, 4)), Number(d.slice(4, 6)) - 1, Number(d.slice(6, 8)) + n));
+  return `${t.getUTCFullYear()}${String(t.getUTCMonth() + 1).padStart(2, "0")}${String(t.getUTCDate()).padStart(2, "0")}`;
+}
+
+/** Rooms of a booking that have not checked in yet. */
+const resvDue = (r: ResRow) => (r.matured ? 0 : Math.max(r.rooms - r.inRooms, 0));
+
+type ResKind = "ok" | "wait" | "in";
+const resvKind = (r: ResRow): ResKind => (r.matured ? "in" : r.waiting ? "wait" : "ok");
+const RES_KIND: Record<ResKind, { name: string; head: string; box: string }> = {
+  ok: { name: "Confirmed", head: "bg-[#2443c2] text-white", box: "bg-[#e6ebff] text-[#1a37b0]" },
+  wait: { name: "Waiting", head: "bg-[#c85a11] text-white", box: "bg-[#fdeede] text-[#9c4508]" },
+  in: { name: "Checked in", head: "bg-[#178a36] text-white", box: "bg-[#e9f6ec] text-[#176a2d]" },
+};
+
+/** Rooms to arrive today, in the next seven days, and the bookings in all: opens the reservation list. */
+function ResvButton({ list, wdate, onOpen }: { list: ResRow[]; wdate: string; onOpen: () => void }) {
+  const ok = /^\d{8}$/.test(wdate);
+  const week = ok ? plusDays(wdate, 7) : "";
+  const today = list.filter((r) => r.arr === wdate).reduce((a, r) => a + resvDue(r), 0);
+  const next = list.filter((r) => ok && r.arr > wdate && r.arr <= week).reduce((a, r) => a + resvDue(r), 0);
+  const cells: { value: string; label: string }[] = [
+    { value: String(today), label: "Rooms today" },
+    { value: String(next), label: "Rooms · next 7 days" },
+    { value: String(list.filter((r) => !r.matured).length), label: "Bookings to arrive" },
+  ];
+  return (
+    <button onClick={onOpen} className="block w-full rounded-2xl bg-white px-4 py-3.5 text-left shadow-sm ring-1 ring-black/5 active:bg-[#fbf7ef]">
+      <div className="mb-3 flex items-center gap-2">
+        <div className={CARD_TITLE}>Reservation list</div>
+        <span className="text-[11.5px] text-[#8a7f6b]">Arrivals</span>
+        <svg width="16" height="16" viewBox="0 0 12 12" className="shrink-0 text-[#8a7f6b]" aria-hidden>
+          <path d="M4 2l4 4-4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+        </svg>
+      </div>
+      <div className="grid grid-cols-3 text-center">
+        {cells.map((c, i) => (
+          <div key={c.label} className={`min-w-0 px-1 ${i ? "border-l border-black/10" : ""}`}>
+            <div className="whitespace-nowrap text-[21px] font-semibold leading-none tabular-nums text-[#241d12]">{c.value}</div>
+            <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">{c.label}</div>
+          </div>
+        ))}
+      </div>
+    </button>
+  );
+}
+
+/** One booking as a card, in the look of the room cards: who, which rooms, how long, and the money. */
+function ResvCard({ r }: { r: ResRow }) {
+  const k = RES_KIND[resvKind(r)];
+  const dep = r.nights > 0 ? plusDays(r.arr, r.nights) : "";
+  return (
+    <div className="flex flex-col overflow-hidden rounded-2xl bg-white shadow-sm ring-1 ring-black/10">
+      <div className={`flex items-baseline justify-between gap-2 px-3 py-2 ${k.head}`}>
+        <span className="shrink-0 whitespace-nowrap text-[19px] font-semibold leading-none tabular-nums">
+          {r.rooms} <span className="text-[11px] font-medium opacity-90 max-[345px]:hidden">{r.rooms === 1 ? "room" : "rooms"}</span>
+        </span>
+        <span className="truncate text-[10.5px] font-semibold uppercase tracking-wide opacity-90">{k.name}</span>
+      </div>
+      <div className="flex flex-1 flex-col px-3 pb-2.5 pt-2">
+        <div className="line-clamp-2 break-words text-[13px] font-semibold leading-snug text-[#241d12]">{r.name || "—"}</div>
+        <div className={`mt-0.5 truncate text-[11.5px] ${r.ref === "Direct" ? "text-[#7a6f5c]" : "font-medium text-[#8a5a0a]"}`}>{r.ref}</div>
+        <div className="mt-0.5 line-clamp-2 break-words text-[11.5px] text-[#4f463a]">{r.detail}</div>
+        <div className="mt-0.5 truncate text-[11.5px] text-[#7a6f5c]">
+          {[r.plan, r.pax > 0 ? `Pax ${r.pax}` : "", r.time ? `Arr. ${r.time}` : ""].filter(Boolean).join(" · ") || "—"}
+        </div>
+        <div className="mt-0.5 truncate text-[11.5px] tabular-nums text-[#7a6f5c]">
+          {r.nights > 0 ? `${r.nights} ${r.nights === 1 ? "night" : "nights"} · Dep. ${shortDate(dep)}` : "Day use"}
+        </div>
+        <div className="mt-0.5 truncate text-[11.5px] tabular-nums text-[#7a6f5c]">
+          Res. {r.id || "—"}
+          {r.voucher ? ` · Vch. ${r.voucher}` : ""}
+        </div>
+        {r.inRooms > 0 && !r.matured && (
+          <div className="mt-0.5 truncate text-[11.5px] font-medium text-[#176a2d]">
+            {r.inRooms} of {r.rooms} checked in
+          </div>
+        )}
+        {r.remark && <div className="mt-1 line-clamp-2 break-words text-[11px] italic leading-snug text-[#8a7f6b]">{r.remark}</div>}
+        {(r.adv !== 0 || r.btc !== 0) && (
+          <div className="mt-1.5 space-y-0.5 border-t border-black/10 pt-1.5">
+            <CardLine label="Advance" amount={r.adv} color="#2f8a44" />
+            <CardLine label="B.T.C." amount={r.btc} color="#8a5a0a" />
+          </div>
+        )}
+        <div className="mt-auto pt-1.5">
+          <div className={`flex flex-wrap items-baseline justify-between gap-x-2 rounded-lg px-2 py-1.5 ${k.box}`}>
+            <span className="text-[10.5px] font-semibold uppercase tracking-wide">Tariff</span>
+            <span className="ml-auto text-[13.5px] font-semibold tabular-nums">{r.tariff ? money(r.tariff) : "—"}</span>
+          </div>
+          <div className="mt-1 text-[10.5px] leading-snug text-[#8a7f6b]">{r.disc > 0 ? `per night · less ${r.disc}% disc.` : "per night"}</div>
+        </div>
+      </div>
+    </div>
+  );
+}
+
+/** The reservation list: every booking still to arrive, grouped by the day of arrival. */
+function ResvSheet({ list, all, wdate, asof, hotel, onClose }: { list: ResRow[]; all: number; wdate: string; asof: string; hotel: string; onClose: () => void }) {
+  const rooms = list.reduce((a, r) => a + resvDue(r), 0);
+  const adv = list.reduce((a, r) => a + r.adv, 0);
+  const days = useMemo(() => {
+    const m = new Map<string, ResRow[]>();
+    for (const r of list) m.set(r.arr, [...(m.get(r.arr) ?? []), r]);
+    return [...m.entries()].sort((a, b) => (a[0] < b[0] ? -1 : 1));
+  }, [list]);
+  const dayName = (d: string) => (d === wdate ? "Today · " : /^\d{8}$/.test(wdate) && d === plusDays(wdate, 1) ? "Tomorrow · " : "") + niceDate(d);
+  // the phone's own Back button closes the list instead of leaving the app
+  const close = useRef(onClose);
+  close.current = onClose;
+  useEffect(() => {
+    history.pushState({ resv: 1 }, "");
+    const onPop = () => close.current();
+    window.addEventListener("popstate", onPop);
+    return () => window.removeEventListener("popstate", onPop);
+  }, []);
+  return (
+    <div className="fixed inset-0 z-20 flex flex-col bg-[#e4e7ed] text-[#241d12]">
+      <div className="bg-[#ef9f27] px-4 pb-3 pt-[calc(env(safe-area-inset-top)+12px)] text-[#2b1d0e] shadow-md">
+        <div className="mx-auto flex max-w-xl items-center gap-3">
+          <button onClick={() => history.back()} aria-label="Back" className="grid h-10 w-10 shrink-0 place-items-center rounded-full bg-black/10 active:bg-black/20">
+            <svg width="16" height="16" viewBox="0 0 12 12" aria-hidden>
+              <path d="M8 2L4 6l4 4" fill="none" stroke="currentColor" strokeWidth="1.6" strokeLinecap="round" strokeLinejoin="round" />
+            </svg>
+          </button>
+          <div className="min-w-0 flex-1">
+            <div className="truncate text-[17px] font-semibold">Reservation list</div>
+            <div className="truncate text-[11px] text-[#2b1d0e]/70">
+              {hotel ? `${hotel} · ` : ""}as of {niceAsOf(asof) || "the last sync"}
+            </div>
+          </div>
+        </div>
+        <div className="mx-auto mt-3 grid max-w-xl grid-cols-[1fr_1fr_1.5fr] rounded-2xl bg-white py-3 text-center shadow-sm ring-1 ring-black/5">
+          <div className="min-w-0 px-1">
+            <div className="text-[21px] font-semibold leading-none tabular-nums">{list.length}</div>
+            <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">{list.length === 1 ? "Booking" : "Bookings"}</div>
+          </div>
+          <div className="min-w-0 border-l border-black/10 px-1">
+            <div className="text-[21px] font-semibold leading-none tabular-nums">{rooms}</div>
+            <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">Rooms to arrive</div>
+          </div>
+          <div className="min-w-0 border-l border-black/10 px-1">
+            <div className="text-[21px] font-semibold leading-none tabular-nums text-[#1f6d33]">₹{money(adv, 0)}</div>
+            <div className="mt-1.5 truncate text-[10px] font-medium text-[#6e6350]">Advance received</div>
+          </div>
+        </div>
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-4 pb-[calc(env(safe-area-inset-bottom)+24px)]">
+        <div className="mx-auto max-w-3xl">
+          {!list.length && <p className="mt-10 text-center text-sm text-[#7a6f5c]">No reservation is waiting to arrive.</p>}
+          {days.map(([d, rows]) => (
+            <div key={d}>
+              <div className="mb-2 mt-4 flex items-baseline justify-between gap-3 px-1">
+                <span className={`truncate text-[12.5px] font-semibold ${d === wdate ? "text-[#5f1c24]" : "text-[#3d3427]"}`}>{dayName(d)}</span>
+                <span className="shrink-0 text-[11.5px] tabular-nums text-[#8a7f6b]">
+                  {rows.length} {rows.length === 1 ? "booking" : "bookings"} · {rows.reduce((a, r) => a + r.rooms, 0)} {rows.reduce((a, r) => a + r.rooms, 0) === 1 ? "room" : "rooms"}
+                </span>
+              </div>
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-3">
+                {rows.map((r) => (
+                  <ResvCard key={`${r.arr}-${r.id}`} r={r} />
+                ))}
+              </div>
+            </div>
+          ))}
+          {list.length > 0 && (
+            <p className="mt-5 text-center text-[11.5px] leading-relaxed text-[#8a7f6b]">
+              {all > list.length && (
+                <>
+                  The nearest {list.length} of {all} bookings are shown.
+                  <br />
+                </>
+              )}
+              Bookings in CHECKIN that arrive today or later; cancelled ones are left out. &quot;Waiting&quot; = on the waiting list.
+              <br />
+              Tariff = rooms × tariff for one night, before discount and taxes. Advance = received against the booking and not yet adjusted.
+            </p>
+          )}
+        </div>
+      </div>
     </div>
   );
 }

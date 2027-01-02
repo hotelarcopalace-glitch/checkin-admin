@@ -303,6 +303,10 @@ program on a view-only copy. Desktop side: `D:\CHECKIN\CKSYNC.PRG`, compiled int
   `summary_at`. The phone `GET`s it with its token and decrypts in the browser (WebCrypto). The key is shown (with a
   QR of `https://checkin.co.in/owner#k=<key>`) on the hotel PC: UTILITY > Misc. > Office Sync > 7. The two columns
   were added by hand with psql (also in `db/schema.sql`).
+  **Reservation list (2 Jan 2027):** the same blob's `occ` text may carry `O|#VD|<sent>|<all>` and one
+  `O|#V|<tab-separated fields>` line per booking still to arrive (see the header of `MOBSUM.PRG` on the hotel side);
+  `parseOcc` turns them into `occ.resv`, shown by `ResvButton` / `ResvSheet`. A hotel with an older CHECKIN.exe sends
+  no `#VD` line and the card is simply not shown.
 - Not in the database backup: `syncdata` is only a mirror; a lost copy is rebuilt by the hotel PC's next push.
 
 ## Gotchas learned the hard way
